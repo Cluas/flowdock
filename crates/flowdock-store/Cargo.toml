@@ -1,0 +1,19 @@
+[package]
+name = "flowdock-store"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+flowdock-domain = { workspace = true }
+rusqlite = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+rand = { workspace = true }
+aes-gcm = { workspace = true }
+security-framework = { workspace = true }
+thiserror = { workspace = true }
+chrono = { workspace = true }
+uuid = { workspace = true }

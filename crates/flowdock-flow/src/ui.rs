@@ -1,0 +1,615 @@
+use std::sync::LazyLock;
+
+use flowdock_domain::UpscaleTarget;
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BoxRect {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+    pub in_view: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Ctl {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+    pub in_view: bool,
+    pub text: String,
+    pub icons: Vec<String>,
+    pub disabled: bool,
+    pub checked: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Chip {
+    #[serde(flatten)]
+    pub ctl: Ctl,
+    pub img: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MentionState {
+    pub id: String,
+    pub invalid: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ComposerState {
+    pub agent: Option<Ctl>,
+    pub textbox: Option<Ctl>,
+    pub text: String,
+    #[serde(default)]
+    pub mentions: Vec<MentionState>,
+    #[serde(default)]
+    pub invalid: Vec<usize>,
+    #[serde(default)]
+    pub extend: bool,
+    pub trigger: Option<Ctl>,
+    pub generate: Option<Ctl>,
+    pub clear: Option<Ctl>,
+    pub add: Option<Ctl>,
+    #[serde(default)]
+    pub empty: Vec<Ctl>,
+    #[serde(default)]
+    pub chips: Vec<Chip>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Field {
+    #[serde(flatten)]
+    pub ctl: Ctl,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PageState {
+    pub url: String,
+    pub title: Option<Field>,
+    pub lang: String,
+    pub ready: String,
+    pub composer: Option<ComposerState>,
+    pub new_project: Option<Ctl>,
+    #[serde(default)]
+    pub home: bool,
+    #[serde(default)]
+    pub projects_tab: Option<Ctl>,
+    pub snack: Option<String>,
+    pub picker: bool,
+    pub overlay: bool,
+    pub account: bool,
+    pub sign_in: bool,
+    pub challenge: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Radio {
+    #[serde(flatten)]
+    pub ctl: Ctl,
+    pub group: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DurationSlider {
+    #[serde(flatten)]
+    pub ctl: Ctl,
+    pub min: f64,
+    pub max: f64,
+    pub step: f64,
+    pub value: f64,
+    pub seconds: Option<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsState {
+    #[serde(default)]
+    pub radios: Vec<Radio>,
+    pub model: Option<Ctl>,
+    #[serde(default)]
+    pub aspect: Option<Ctl>,
+    pub cost: Option<i64>,
+    #[serde(default)]
+    pub duration: Option<DurationSlider>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MenuItemState {
+    #[serde(flatten)]
+    pub ctl: Ctl,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PickerOption {
+    #[serde(flatten)]
+    pub rect: BoxRect,
+    pub title: String,
+    pub full: String,
+    pub selected: bool,
+    pub thumb: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PickerState {
+    pub open: bool,
+    pub project: Option<Field>,
+    pub upload: Option<Ctl>,
+    pub add: Option<Ctl>,
+    pub search: Option<BoxRect>,
+    pub close: Option<Ctl>,
+    #[serde(default)]
+    pub options: Vec<PickerOption>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EditViewState {
+    pub url: String,
+    pub download: Option<Ctl>,
+    pub download_any: Option<Ctl>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CharacterPageState {
+    pub url: String,
+    pub character_id: Option<String>,
+    pub upload: Option<Ctl>,
+    pub name: Option<Field>,
+    pub edit_name: Option<Ctl>,
+    pub voice_empty: Option<Ctl>,
+    pub voice: Option<String>,
+    pub voice_remove: Option<Ctl>,
+    pub personality: Option<Field>,
+    pub done: Option<Ctl>,
+    pub portrait: bool,
+    pub busy: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceItem {
+    #[serde(flatten)]
+    pub rect: BoxRect,
+    pub title: String,
+    pub selected: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceDialogState {
+    pub open: bool,
+    pub search: Option<BoxRect>,
+    #[serde(default)]
+    pub items: Vec<VoiceItem>,
+    pub sample: Option<Field>,
+    pub performance: Option<Field>,
+    pub add: Option<Ctl>,
+    pub close: Option<Ctl>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimelineClip {
+    #[serde(flatten)]
+    pub rect: BoxRect,
+    pub last: bool,
+    pub selected: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TimelineState {
+    #[serde(default)]
+    pub clips: Vec<TimelineClip>,
+    pub add: Option<Ctl>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceState {
+    #[serde(default)]
+    pub media_ids: Vec<String>,
+    #[serde(default)]
+    pub model: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryTile {
+    #[serde(flatten)]
+    pub rect: BoxRect,
+    pub selected: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryState {
+    pub toggle: Option<Ctl>,
+    #[serde(default)]
+    pub tiles: Vec<HistoryTile>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DialogButton {
+    #[serde(flatten)]
+    pub ctl: Ctl,
+    #[serde(default)]
+    pub primary: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DialogState {
+    pub open: bool,
+    pub text: String,
+    #[serde(default)]
+    pub buttons: Vec<DialogButton>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FocusState {
+    pub editable: bool,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Query {
+    Page,
+    Edit,
+    Settings,
+    Menu,
+    Picker,
+    Option { title: String },
+    Tooltip,
+    Images,
+    ProjectOption { title: String },
+    NewProject,
+    Character,
+    Voice,
+    Timeline,
+    Source,
+    History { #[serde(skip_serializing_if = "Option::is_none")] index: Option<usize> },
+    Dialog,
+    Focus,
+}
+
+pub const PROBE_JS: &str = r#"(q) => {
+  const ICON_FONT = /symbols|material|icons/i;
+  const shown = (e) => { if (!e) return false; const r = e.getBoundingClientRect(); if (r.width < 2 || r.height < 2) return false; const s = getComputedStyle(e); return s.visibility !== 'hidden' && s.display !== 'none' && Number(s.opacity) > 0.05; };
+  const box = (e) => { const r = e.getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2), w: Math.round(r.width), h: Math.round(r.height), inView: r.top >= 0 && r.bottom <= innerHeight && r.left >= 0 && r.right <= innerWidth }; };
+  const icons = (e) => { const out = []; for (const c of e.querySelectorAll('*')) { if (c.children.length) continue; const t = (c.textContent || '').trim(); if (t && /^[a-z0-9_]+$/.test(t) && ICON_FONT.test(getComputedStyle(c).fontFamily)) out.push(t); } return out; };
+  const text = (e) => { let t = ' ' + (e.innerText || e.textContent || '').replace(/\s+/g, ' ') + ' '; for (const i of icons(e)) t = t.replace(' ' + i + ' ', ' '); return t.replace(/\s+/g, ' ').trim(); };
+  const ctl = (e) => shown(e) ? Object.assign(box(e), { text: text(e).slice(0, 200), icons: icons(e), disabled: !!(e.disabled || e.getAttribute('aria-disabled') === 'true'), checked: e.getAttribute('aria-checked') === 'true' || e.getAttribute('aria-selected') === 'true' }) : null;
+  const num = (s) => { const m = /(\d[\d.,]*)/.exec(s || ''); return m ? Number(m[1].replace(/[.,]/g, '')) : null; };
+  const overlay = () => document.querySelector('.cdk-overlay-container') || document.body;
+  const HOME = 'flow-home-page, .home-page-container';
+  const MEDIA_IMG = /^https:\/\/(?:flow-content\.google\/image\/|flow\.google\.com\/asb\/|lh3\.googleusercontent\.com\/asb\/)/;
+  const NEW_PROJECT = 'button.projects-grid-new-project-button, button.mdc-fab, button.mat-mdc-fab';
+  const composer = () => { const t = [...document.querySelectorAll('div.ProseMirror[role=textbox]')].find((e) => !e.closest(HOME)); if (!t) return null; const up = (sel) => { let p = t; while (p && !p.querySelector(sel)) p = p.parentElement; return p; }; const p = up('.settings-trigger-button') || up('.generate-icon-button'); return p ? { root: p, textbox: t } : null; };
+  const field = (e) => { const v = ctl(e); return v ? Object.assign(v, { value: (e.value !== undefined ? e.value : e.textContent) || '' }) : null; };
+  switch (q.kind) {
+    case 'page': {
+      const c = composer();
+      const tf = [...document.querySelectorAll('input.editable-text-input')].find(shown);
+      const res = { url: location.href, title: tf ? field(tf) : null, lang: document.documentElement.lang || '', ready: document.readyState, composer: null, newProject: null, snack: null, picker: shown(document.querySelector('.sidebar-upload-btn')), overlay: !!overlay().querySelector('.cdk-overlay-pane *'),
+        account: !!document.querySelector('a[href^="https://accounts.google.com/SignOutOptions"]'),
+        signIn: location.hostname === 'accounts.google.com' || [...document.querySelectorAll('a[href*="accounts.google.com/ServiceLogin"], a[href*="accounts.google.com/v3/signin"], a[href*="accounts.google.com/AccountChooser"]')].some(shown),
+        challenge: [...document.querySelectorAll('iframe[src*="/recaptcha/"][src*="bframe"]')].some(shown) };
+      if (c) {
+        const buttons = [...c.root.querySelectorAll('button')];
+        const agent = c.root.querySelector('.agent-mode-chip, flow-agent-mode-switch button[aria-pressed]');
+        res.composer = {
+          agent: agent && agent.getAttribute('aria-pressed') === 'true' ? ctl(agent) : null,
+          textbox: ctl(c.textbox),
+          text: (c.textbox.innerText || '').trim().slice(0, 400),
+          mentions: [...c.textbox.querySelectorAll('.mention-chip[data-entity-id]')].map((m) => ({ id: m.getAttribute('data-entity-id') || '', invalid: m.classList.contains('mention-chip-invalid') })),
+          invalid: [...c.root.querySelectorAll('button.chip-container')].map((b, i) => (b.querySelector('.disabled-error-icon') || (b.closest('flow-ingredient-chip') || b).querySelector('.disabled-error-icon') ? i : -1)).filter((i) => i >= 0),
+          extend: !!c.root.querySelector('.extend-mode-chip'),
+          trigger: ctl(c.root.querySelector('.settings-trigger-button')),
+          generate: ctl(c.root.querySelector('.generate-icon-button')),
+          clear: ctl(buttons.find((b) => { const i = icons(b); return i.length === 1 && i[0] === 'close' && !b.classList.contains('extend-mode-chip'); }) || null),
+          add: ctl(buttons.find((b) => b.getAttribute('aria-haspopup') === 'true' && icons(b).includes('add')) || null),
+          empty: [...c.root.querySelectorAll('button.empty-chip')].map(ctl).filter(Boolean),
+          chips: [...c.root.querySelectorAll('button.chip-container')].map((b) => { const v = ctl(b); return v ? Object.assign(v, { img: (b.querySelector('img') || {}).src || null }) : null; }).filter(Boolean),
+        };
+      }
+      const fab = [...document.querySelectorAll(NEW_PROJECT)].find((b) => shown(b) && icons(b).includes('add'));
+      res.newProject = ctl(fab || null);
+      res.home = !!document.querySelector(HOME);
+      res.projectsTab = ctl([...document.querySelectorAll('button.home-tab-pill[role=tab]')].find((b) => icons(b).includes('grid_view')) || null);
+      const sn = [...document.querySelectorAll('.mat-mdc-snack-bar-label, .mdc-snackbar__label, mat-snack-bar-container, [role=alert]')].find(shown);
+      res.snack = sn ? text(sn).slice(0, 300) : null;
+      return res;
+    }
+    case 'settings': {
+      const root = overlay();
+      const radios = [...root.querySelectorAll('button[role=radio].mat-button-toggle-button')].map((b) => { const v = ctl(b); return v ? Object.assign(v, { group: b.getAttribute('name') || '' }) : null; }).filter(Boolean);
+      const trig = [...root.querySelectorAll('button[aria-haspopup=menu]')].find((b) => !b.classList.contains('aspect-ratio-menu-trigger') && icons(b).includes('arrow_drop_down'));
+      const cost = root.querySelector('.credit-cost-link');
+      const range = root.querySelector('input[type=range]');
+      const duration = range && shown(range.parentElement) ? Object.assign(ctl(range.parentElement), { min: Number(range.min), max: Number(range.max), step: Number(range.step), value: Number(range.value), seconds: (() => { const label = range.parentElement.parentElement.innerText; const m = label.match(/\d+/g); return m ? Number(m[m.length - 1]) : null; })() }) : null;
+      return { radios, model: ctl(trig || null), aspect: ctl(root.querySelector('button.aspect-ratio-menu-trigger')), cost: cost ? num(cost.textContent) : null, duration };
+    }
+    case 'edit': {
+      const dl = [...document.querySelectorAll('button[aria-haspopup=menu]')].filter((b) => icons(b).includes('download') && shown(b));
+      const head = dl.find((b) => b.closest('.cta-buttons, .header-right-container, .header-base')) || dl.filter((b) => b.getBoundingClientRect().top < 120)[0] || null;
+      const any = [...document.querySelectorAll('button')].filter((b) => shown(b) && b.getBoundingClientRect().top < 120 && icons(b).includes('download'));
+      return { url: location.href, download: ctl(head), downloadAny: ctl(any[0] || null) };
+    }
+    case 'menu':
+      return [...overlay().querySelectorAll('[role=menuitem], [role=menuitemradio]')].map((b) => { const v = ctl(b); return v ? Object.assign(v, { label: v.text.replace(/^\p{Extended_Pictographic}\s*/u, '').trim() }) : null; }).filter(Boolean);
+    case 'picker': {
+      const up = document.querySelector('.sidebar-upload-btn');
+      const scope = (up && (up.closest('.cdk-overlay-pane') || up.closest('[role=dialog]'))) || overlay();
+      const options = [...scope.querySelectorAll('button.asset-item[role=option]')].filter(shown).map((b) => { const t = b.querySelector('.asset-title'); const img = b.querySelector('img'); return Object.assign(box(b), { title: ((t && t.textContent) || '').trim(), full: text(b), selected: b.getAttribute('aria-selected') === 'true', thumb: (img && img.src) || null }); });
+      const search = [...scope.querySelectorAll('input.search-input')].find(shown);
+      const close = [...scope.querySelectorAll('button')].find((b) => { const i = icons(b); return i.length === 1 && i[0] === 'close'; });
+      const ps = scope.querySelector('mat-select.sidebar-project-selector');
+      return { open: shown(up), project: ps ? Object.assign(ctl(ps) || box(ps), { value: text(ps) }) : null, upload: ctl(up), add: ctl(scope.querySelector('.detail-add-to-prompt-btn')), search: search ? box(search) : null, close: ctl(close || null), options };
+    }
+    case 'newProject': {
+      const b = [...document.querySelectorAll(NEW_PROJECT)].find((e) => shown(e) && icons(e).includes('add'));
+      if (!b) return null;
+      b.scrollIntoView({ block: 'center' });
+      return ctl(b);
+    }
+    case 'projectOption': {
+      const o = [...overlay().querySelectorAll('mat-option')].find((e) => text(e) === q.title);
+      if (!o) return null;
+      o.scrollIntoView({ block: 'center' });
+      return box(o);
+    }
+    case 'character': {
+      const m = /\/character\/([0-9a-f-]{36})/.exec(location.pathname);
+      const main = document.querySelector('main') || document.body;
+      const up = [...main.querySelectorAll('button')].find((b) => shown(b) && !b.classList.contains('sidebar-upload-btn') && icons(b).includes('upload'));
+      const name = document.querySelector('input.name-input');
+      const nameRow = name && name.parentElement;
+      const editName = nameRow ? [...nameRow.parentElement.querySelectorAll('button')].find((b) => icons(b).includes('edit')) : null;
+      const card = document.querySelector('button.voice-card-start-btn');
+      const head = [...document.querySelectorAll('button')].filter((b) => shown(b) && b.getBoundingClientRect().top < 80 && !icons(b).length && text(b));
+      const done = head.find((b) => /tonal/.test(b.className)) || head[head.length - 1] || null;
+      const pers = document.querySelector('textarea.personality-textarea');
+      return {
+        url: location.href,
+        characterId: m ? m[1] : null,
+        upload: ctl(up || null),
+        name: name ? field(name) : null,
+        editName: ctl(editName || null),
+        voiceEmpty: ctl(document.querySelector('button.voice-selector-empty-btn, button.voice-selector-empty')),
+        voice: card ? text(card) : null,
+        voiceRemove: ctl(document.querySelector('button.voice-remove-btn')),
+        personality: pers ? field(pers) : null,
+        done: ctl(done),
+        portrait: [...main.querySelectorAll('img')].some((i) => shown(i) && MEDIA_IMG.test(i.src || '')),
+        busy: [...main.querySelectorAll('*')].some((e) => !e.children.length && /^\d{1,3}%$/.test((e.textContent || '').trim()) && shown(e)),
+      };
+    }
+    case 'voice': {
+      const sample = document.querySelector('textarea.sample-dialogue-input');
+      const dlg = (sample && (sample.closest('mat-dialog-container') || sample.closest('.cdk-overlay-pane'))) || null;
+      if (!dlg || !shown(sample)) return { open: false, search: null, items: [], sample: null, performance: null, add: null, close: null };
+      const search = [...dlg.querySelectorAll('input.search-input')].find(shown);
+      const items = [...dlg.querySelectorAll('button.asset-item')].filter(shown).map((b) => { const t = b.querySelector('.asset-title'); const full = text(b); return Object.assign(box(b), { title: ((t && t.textContent) || full.split(' ')[0] || '').trim(), selected: b.classList.contains('asset-item-active') || b.getAttribute('aria-selected') === 'true' }); });
+      const perf = dlg.querySelector('textarea.performance-input');
+      const close = [...dlg.querySelectorAll('button')].find((b) => { const i = icons(b); return i.length === 1 && i[0] === 'close'; });
+      return { open: true, search: search ? box(search) : null, items, sample: field(sample), performance: perf ? field(perf) : null, add: ctl(dlg.querySelector('.detail-add-to-prompt-btn')), close: ctl(close || null) };
+    }
+    case 'source': {
+      const idOf = (u) => { const m = (u || '').match(/\/(?:image|video)\/([0-9a-f-]{36})(?:[/?#]|$)/); return m ? m[1] : null; };
+      const ids = [...document.querySelectorAll('.chip-image[src]')].map(e => idOf(e.getAttribute('src')));
+      for (const v of document.querySelectorAll('video.video-element, video.video-canvas')) if (shown(v)) ids.push(idOf(v.currentSrc || v.getAttribute('src')));
+      const model = [...document.querySelectorAll('.model-chip, button')].filter(shown).map(text).find(t => t.includes('Omni 1.2 Flash')) || '';
+      return { mediaIds: [...new Set(ids.filter(Boolean))], model };
+    }
+    case 'history': {
+      const tiles = [...document.querySelectorAll('flow-editor-history-step-video flow-tile-container, flow-editor-history-panel flow-tile-container')].filter((e, i, a) => a.indexOf(e) === i);
+      if (typeof q.index === 'number' && tiles[q.index]) tiles[q.index].scrollIntoView({ block: 'center' });
+      const toggle = [...document.querySelectorAll('header button, flow-editor-header button')].find((b) => shown(b) && icons(b).includes('history'));
+      return { toggle: ctl(toggle || null), tiles: tiles.map((t) => Object.assign(box(t), { selected: t.classList.contains('selected') })) };
+    }
+    case 'timeline': {
+      const clips = [...document.querySelectorAll('.timeline-contents .clip')].filter(shown).map((c) => Object.assign(box(c), { last: c.classList.contains('is-last'), selected: c.classList.contains('selected') }));
+      const add = [...document.querySelectorAll('.add-clip-button-container button')].find(shown);
+      return { clips, add: ctl(add || null) };
+    }
+    case 'focus': {
+      const e = document.activeElement;
+      const editable = !!e && (e.tagName === 'INPUT' || e.tagName === 'TEXTAREA' || e.isContentEditable);
+      return { editable, value: editable ? (e.isContentEditable ? (e.innerText || '') : (e.value || '')) : '' };
+    }
+    case 'dialog': {
+      const d = [...document.querySelectorAll('mat-dialog-container, [role=alertdialog]')].find(shown);
+      if (!d) return { open: false, text: '', buttons: [] };
+      const bs = [...d.querySelectorAll('mat-dialog-actions button, .mat-mdc-dialog-actions button, [role=alertdialog] button')].filter(shown);
+      return { open: true, text: text(d).slice(0, 500), buttons: (bs.length ? bs : [...d.querySelectorAll('button')]).map((b) => { const c = ctl(b); return c && Object.assign(c, { primary: /primary|filled|unelevated|flat-button/.test(String(b.className)) && !/secondary|tonal|transparent|text-button/.test(String(b.className)) }); }).filter(Boolean) };
+    }
+    case 'option': {
+      const b = [...document.querySelectorAll('button.asset-item[role=option]')].find((e) => (((e.querySelector('.asset-title') || {}).textContent) || '').trim() === q.title);
+      if (!b) return null;
+      b.scrollIntoView({ block: 'center' });
+      const selected = b.getAttribute('aria-selected') === 'true';
+      const img = b.querySelector('img') || (selected ? [...document.querySelectorAll('flow-add-menu-detail-pane img')].find(shown) : null);
+      return Object.assign(box(b), { title: q.title, full: text(b), selected, thumb: (img && img.src) || null });
+    }
+    case 'tooltip':
+      return num([...document.querySelectorAll('.credit-cost-tooltip')].filter(shown).map((e) => e.textContent || '').join(' '));
+    case 'images': {
+      const out = {};
+      for (const img of document.querySelectorAll('img')) { const m = /^https:\/\/flow-content\.google\/image\/([0-9a-f-]{36})\?/.exec(img.src || ''); if (m) out[m[1]] = img.src; }
+      for (const img of document.querySelectorAll('img[data-media-id]')) { const id = img.getAttribute('data-media-id'); if (id && !out[id] && /^https:\/\/(?:flow\.google\.com|lh3\.googleusercontent\.com)\/asb\//.test(img.src || '')) out[id] = img.src; }
+      return out;
+    }
+  }
+  return null;
+}"#;
+
+pub fn probe_expression(q: &Query) -> String {
+    let encoded = serde_json::to_string(q).unwrap_or_else(|_| "{}".to_string());
+    format!("({PROBE_JS})({encoded})")
+}
+
+static SIZE_TOKEN_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\(?\b\d+\s?[pPkK]\b\)?").unwrap());
+static PRICE_NUM_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(\d[\d.,]*)\s*\p{L}{2,}").unwrap());
+
+pub fn menu_item_upscale<'a>(
+    items: &'a [MenuItemState],
+    to: UpscaleTarget,
+) -> Option<&'a MenuItemState> {
+    let prefix = match to {
+        UpscaleTarget::P1080 => "1080p",
+        UpscaleTarget::P720 => "720p",
+    };
+    items.iter().find(|i| {
+        i.label == prefix
+            || i.label
+                .strip_prefix(prefix)
+                .is_some_and(|rest| rest.starts_with(char::is_whitespace))
+    })
+}
+
+pub fn menu_item_1080(items: &[MenuItemState]) -> Option<&MenuItemState> {
+    menu_item_upscale(items, UpscaleTarget::P1080)
+}
+
+pub fn menu_item_price(label: &str, text: &str) -> Option<i64> {
+    let combined = format!("{label} {text}");
+    let stripped = SIZE_TOKEN_RE.replace_all(&combined, " ");
+    let cap = PRICE_NUM_RE.captures(&stripped)?;
+    let digits = cap[1].replace(['.', ','], "");
+    digits.parse::<i64>().ok()
+}
+
+pub fn menu_item_aspect<'a>(
+    items: &'a [MenuItemState],
+    aspect: &str,
+) -> Option<&'a MenuItemState> {
+    let prefix = format!("{aspect} ");
+    items
+        .iter()
+        .find(|i| i.label == aspect || i.label.starts_with(&prefix))
+}
+
+pub fn radio_by_icon<'a>(s: &'a SettingsState, icon: &str) -> Option<&'a Radio> {
+    s.radios
+        .iter()
+        .find(|r| r.ctl.icons.iter().any(|ic| ic == icon))
+}
+
+pub fn radio_by_label<'a>(s: &'a SettingsState, label: &str) -> Option<&'a Radio> {
+    s.radios.iter().find(|r| r.ctl.text == label)
+}
+
+pub fn radio_by_duration<'a>(s: &'a SettingsState, sec: u8) -> Option<&'a Radio> {
+    let sec_str = sec.to_string();
+    s.radios.iter().find(|r| {
+        let Some(rest) = r.ctl.text.strip_prefix(&sec_str) else {
+            return false;
+        };
+        let unit = rest.trim_start();
+        unit.chars().count() <= 8 && unit.chars().all(char::is_alphabetic)
+    })
+}
+
+pub fn menu_item_extend(items: &[MenuItemState]) -> Option<&MenuItemState> {
+    items
+        .iter()
+        .find(|i| i.ctl.icons.iter().any(|ic| ic == "keyboard_double_arrow_right"))
+}
+
+pub fn voice_shown(card: Option<&str>, preset: &str) -> bool {
+    let Some(card) = card else {
+        return false;
+    };
+    let want = preset.to_ascii_lowercase();
+    card.to_ascii_lowercase()
+        .split_whitespace()
+        .any(|w| w == want)
+}
+
+pub fn aspect_icon(aspect: &str) -> Option<&'static str> {
+    Some(match aspect {
+        "16:9" => "crop_16_9",
+        "9:16" => "crop_9_16",
+        "4:3" => "crop_landscape",
+        "1:1" => "crop_square",
+        "3:4" => "crop_portrait",
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_ctl(text: &str, icons: &[&str]) -> Ctl {
+        Ctl {
+            x: 10.0,
+            y: 10.0,
+            w: 50.0,
+            h: 24.0,
+            in_view: true,
+            text: text.into(),
+            icons: icons.iter().map(|s| s.to_string()).collect(),
+            disabled: false,
+            checked: false,
+        }
+    }
+
+    #[test]
+    fn matches_ui_controls_and_prices_language_independently() {
+        assert_eq!(menu_item_price("4K · 50 credits", ""), Some(50));
+        assert_eq!(menu_item_price("1080p Original", ""), None);
+        assert_eq!(menu_item_price("720p Upscaled", "20 tín dụng"), Some(20));
+
+        let settings = SettingsState {
+            radios: vec![
+                Radio {
+                    ctl: mk_ctl("Video", &["videocam"]),
+                    group: "kind".into(),
+                },
+                Radio {
+                    ctl: mk_ctl("4 giây", &[]),
+                    group: "dur".into(),
+                },
+                Radio {
+                    ctl: mk_ctl("720p", &[]),
+                    group: "res".into(),
+                },
+            ],
+            model: None,
+            aspect: None,
+            cost: Some(10),
+            duration: None,
+        };
+        assert!(radio_by_icon(&settings, "videocam").is_some());
+        assert!(radio_by_duration(&settings, 4).is_some());
+        assert!(radio_by_label(&settings, "720p").is_some());
+        assert_eq!(aspect_icon("16:9"), Some("crop_16_9"));
+        assert!(voice_shown(Some("sulafat custom"), "Sulafat"));
+        assert!(probe_expression(&Query::Page).contains(r#"{"kind":"page"}"#));
+    }
+}
