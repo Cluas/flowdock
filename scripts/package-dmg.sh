@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-DEFAULT_VERSION="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' "$ROOT_DIR/nsh.json" 2>/dev/null || echo "1.0.0")"
+DEFAULT_VERSION="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' "$ROOT_DIR/nsh.json" 2>/dev/null || echo "0.1.0")"
 VERSION="${FLOWDOCK_VERSION:-$DEFAULT_VERSION}"
 ARCH="${FLOWDOCK_ARCH:-$(uname -m)}"
 APP_PATH="$ROOT_DIR/dist/FlowDock.app"
