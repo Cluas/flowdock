@@ -1,18 +1,19 @@
 use crate::vault::Vault;
 use flowdock_domain::{
     ApiKeyView, ApiScope, AppliedNetwork, BindingState, Character, CharacterBinding, ChromeView,
-    FlowAccountView, FlowDockError, FlowKind, FlowRefs, FollowUps, Job, JobOrigin,
+    FlowAccountView, FlowDockError, FlowKind, FlowRefs, FollowUps, ImageSegmentBox, Job, JobOrigin,
     JobSpec, JobStage, JobStatus, LogoState, NetworkPrefs, NetworkView, OAuthGrantView, Output,
-    OutputLogoInfo, OutputVariant, ParsedProxy, Profile, ProxyCheck, ProxyView,
-    Result, SessionState, SessionView, Settings, VoiceChoice,
+    OutputLogoInfo, OutputVariant, ParsedProxy, Profile, ProxyCheck, ProxyView, Result,
+    SessionState, SessionView, Settings, VoiceChoice,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 pub const API_AUDIT_KEEP_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 pub const API_AUDIT_MAX_ROWS: i64 = 5000;
 
@@ -136,6 +137,8 @@ pub struct OutputRecord {
     pub original_path: Option<String>,
     pub in_flow: bool,
     pub follow_ups: Option<FollowUps>,
+    #[serde(default)]
+    pub has_alpha: bool,
 }
 
 impl OutputRecord {
@@ -159,6 +162,8 @@ impl OutputRecord {
                 note: self.logo_note.clone(),
                 has_original: self.has_original,
             }),
+            has_alpha: self.has_alpha,
+            segments: None,
         }
     }
 }
@@ -356,7 +361,35 @@ impl Store {
             Self::apply_v1(&tx)?;
             tx.commit().map_err(db_err)?;
         }
+        if version < 2 {
+            let tx = conn.transaction().map_err(db_err)?;
+            Self::apply_v2(&tx)?;
+            tx.commit().map_err(db_err)?;
+        }
         Ok(())
+    }
+
+    fn apply_v2(tx: &Transaction<'_>) -> Result<()> {
+        let has_col: bool = tx
+            .prepare("PRAGMA table_info(outputs)")
+            .map_err(db_err)?
+            .query_map([], |r| r.get::<_, String>(1))
+            .map_err(db_err)?
+            .filter_map(|r| r.ok())
+            .any(|name| name == "has_alpha");
+        if !has_col {
+            tx.execute_batch("ALTER TABLE outputs ADD COLUMN has_alpha INTEGER NOT NULL DEFAULT 0;")
+                .map_err(db_err)?;
+        }
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS output_segments (
+                output_id TEXT PRIMARY KEY REFERENCES outputs(id) ON DELETE CASCADE,
+                segments_json TEXT NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+            PRAGMA user_version = 2;",
+        )
+        .map_err(db_err)
     }
 
     fn apply_v1(tx: &Transaction<'_>) -> Result<()> {
@@ -1358,6 +1391,7 @@ impl Store {
             original_path: row.get("original_path")?,
             in_flow: row.get::<_, i64>("in_flow")? != 0,
             follow_ups,
+            has_alpha: row.get::<_, i64>("has_alpha").unwrap_or(0) != 0,
         })
     }
 
@@ -1377,11 +1411,12 @@ impl Store {
             "INSERT INTO outputs (
                 id, job_id, idx, kind, name, local_path, bytes, sha256, mime, media_id,
                 created_at, project_id, width, height, duration_ms, variant, favorite,
-                deleted_at, logo_state, logo_note, has_original, original_path, in_flow, follow_ups_json
+                deleted_at, logo_state, logo_note, has_original, original_path, in_flow, follow_ups_json,
+                has_alpha
              ) VALUES (
                 ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10,
                 ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-                ?18, ?19, ?20, ?21, ?22, ?23, ?24
+                ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25
              )",
             params![
                 o.id,
@@ -1408,10 +1443,65 @@ impl Store {
                 o.original_path,
                 if o.in_flow { 1 } else { 0 },
                 follow_ups_json,
+                if o.has_alpha { 1 } else { 0 },
             ],
         )
         .map_err(db_err)?;
         Ok(())
+    }
+
+    pub fn set_output_segments(
+        &self,
+        output_id: &str,
+        segments: &[ImageSegmentBox],
+        now: i64,
+    ) -> Result<()> {
+        let json = serde_json::to_string(segments).map_err(serde_err)?;
+        let conn = self.conn.lock().map_err(|_| FlowDockError::internal("Store lock poisoned"))?;
+        conn.execute(
+            "INSERT INTO output_segments (output_id, segments_json, updated_at)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(output_id) DO UPDATE SET
+               segments_json = excluded.segments_json,
+               updated_at = excluded.updated_at",
+            params![output_id, json, now],
+        )
+        .map_err(db_err)?;
+        Ok(())
+    }
+
+    pub fn get_output_segments(&self, output_id: &str) -> Result<Option<Vec<ImageSegmentBox>>> {
+        let conn = self.conn.lock().map_err(|_| FlowDockError::internal("Store lock poisoned"))?;
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT segments_json FROM output_segments WHERE output_id = ?1",
+                params![output_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(db_err)?;
+        Ok(raw
+            .as_deref()
+            .and_then(|s| serde_json::from_str::<Vec<ImageSegmentBox>>(s).ok()))
+    }
+
+    pub fn list_all_output_segments(&self) -> Result<HashMap<String, Vec<ImageSegmentBox>>> {
+        let conn = self.conn.lock().map_err(|_| FlowDockError::internal("Store lock poisoned"))?;
+        let mut stmt = conn
+            .prepare("SELECT output_id, segments_json FROM output_segments")
+            .map_err(db_err)?;
+        let mut out = HashMap::new();
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })
+            .map_err(db_err)?;
+        for row in rows.flatten() {
+            if let Ok(segs) = serde_json::from_str::<Vec<ImageSegmentBox>>(&row.1) {
+                out.insert(row.0, segs);
+            }
+        }
+        Ok(out)
     }
 
     pub fn get_output(&self, id: &str) -> Result<Option<OutputRecord>> {
@@ -2323,6 +2413,10 @@ mod tests {
             source: None,
             upscale_to: None,
             edit_video: None,
+            thinking_level: None,
+            image_upscale_to: None,
+            transparent_bg: None,
+            segment_edit: None,
         }
     }
 
@@ -2539,6 +2633,7 @@ mod tests {
                 original_path: Some("/tmp/orig.mp4".into()),
                 in_flow: true,
                 follow_ups: None,
+                has_alpha: false,
             })
             .unwrap();
         store.set_output_favorite("out1", true).unwrap();
@@ -2664,5 +2759,89 @@ mod tests {
 
         store.set_meta("last_check", "ok").unwrap();
         assert_eq!(store.get_meta("last_check").unwrap().as_deref(), Some("ok"));
+    }
+
+    #[test]
+    fn persists_has_alpha_and_output_segments() {
+        let store = Store::open_in_memory(Arc::new(MemoryVault::new())).unwrap();
+        store
+            .insert_jobs(
+                &[NewJob {
+                    id: "j-seg".into(),
+                    batch_id: "b-seg".into(),
+                    profile_id: None,
+                    pool: vec![],
+                    pinned: false,
+                    spec: sample_spec(),
+                    estimate: 0,
+                    owner: "ui".into(),
+                    turn_id: None,
+                    idempotency_key: None,
+                    request_hash: None,
+                    parent_output_id: None,
+                    origin: Some(JobOrigin::Studio),
+                    owner_label: None,
+                    character_ids: None,
+                }],
+                1000,
+            )
+            .unwrap();
+        store
+            .insert_output(&OutputRecord {
+                id: "out-alpha".into(),
+                job_id: "j-seg".into(),
+                index: 0,
+                kind: FlowKind::Image,
+                name: "subject-alpha.png".into(),
+                local_path: "/tmp/subject-alpha.png".into(),
+                bytes: 2048,
+                sha256: "deadbeef".into(),
+                mime: "image/png".into(),
+                media_id: "m-alpha".into(),
+                created_at: 2000,
+                project_id: Some("p-alpha".into()),
+                width: Some(1024),
+                height: Some(1024),
+                duration_ms: None,
+                variant: OutputVariant::Transparent,
+                favorite: false,
+                deleted_at: None,
+                logo_state: None,
+                logo_note: None,
+                has_original: false,
+                original_path: None,
+                in_flow: true,
+                follow_ups: None,
+                has_alpha: true,
+            })
+            .unwrap();
+        let segs = vec![
+            flowdock_domain::ImageSegmentBox {
+                id: "seg-0".into(),
+                label: "Cabin".into(),
+                x_pm: 320,
+                y_pm: 450,
+                w_pm: 260,
+                h_pm: 310,
+            },
+            flowdock_domain::ImageSegmentBox {
+                id: "seg-1".into(),
+                label: "Sky".into(),
+                x_pm: 0,
+                y_pm: 0,
+                w_pm: 1000,
+                h_pm: 420,
+            },
+        ];
+        store.set_output_segments("out-alpha", &segs, 2100).unwrap();
+        let got = store.get_output_segments("out-alpha").unwrap().unwrap();
+        assert_eq!(got, segs);
+        let all = store.list_all_output_segments().unwrap();
+        assert_eq!(all.get("out-alpha"), Some(&segs));
+
+        let outs = store.list_outputs(10, None, Some(FlowKind::Image), false).unwrap();
+        let found = outs.iter().find(|o| o.id == "out-alpha").unwrap();
+        assert!(found.has_alpha);
+        assert_eq!(found.variant, OutputVariant::Transparent);
     }
 }

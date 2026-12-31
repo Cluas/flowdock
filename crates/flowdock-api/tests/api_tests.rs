@@ -641,7 +641,7 @@ async fn test_rest_routes_idempotency_range_and_signed_links() {
 }
 
 #[tokio::test]
-async fn test_mcp_initialize_tools_list_14_and_calls() {
+async fn test_mcp_initialize_tools_list_18_and_calls() {
     let dir = temp_dir("mcp");
     let ops = Arc::new(MockOps::new(&dir));
     let (_kid, key) = ops.insert_key(vec![ApiScope::Read, ApiScope::Generate], true);
@@ -675,8 +675,10 @@ async fn test_mcp_initialize_tools_list_14_and_calls() {
     assert_eq!(resp.status(), StatusCode::OK);
     let init = body_json(resp).await;
     assert_eq!(init["result"]["protocolVersion"], "2025-03-26");
+    assert_eq!(init["result"]["capabilities"]["resources"]["subscribe"], true);
+    assert!(init["result"]["capabilities"]["logging"].is_object());
 
-    // tools/list -> 14 tools
+    // tools/list -> 18 tools
     let resp = send_req(
         local,
         Request::builder()
@@ -694,7 +696,133 @@ async fn test_mcp_initialize_tools_list_14_and_calls() {
     let list = body_json(resp).await;
     let tools = list["result"]["tools"].as_array().unwrap();
     assert_eq!(tools.len(), MCP_TOOL_NAMES.len());
-    assert_eq!(tools.len(), 14);
+    assert_eq!(tools.len(), 18);
+
+    // resources/list & resources/templates/list & resources/subscribe
+    let resp = send_req(
+        local,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/mcp")
+            .header(header::HOST, &local_host)
+            .header(header::AUTHORIZATION, format!("Bearer {key}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({"jsonrpc":"2.0","id":20,"method":"resources/list"}).to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    let rlist = body_json(resp).await;
+    assert_eq!(rlist["result"]["resources"].as_array().unwrap().len(), 3);
+
+    let resp = send_req(
+        local,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/mcp")
+            .header(header::HOST, &local_host)
+            .header(header::AUTHORIZATION, format!("Bearer {key}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({"jsonrpc":"2.0","id":21,"method":"resources/templates/list"}).to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    let tlist = body_json(resp).await;
+    assert_eq!(
+        tlist["result"]["resourceTemplates"][0]["uriTemplate"],
+        "flowdock://jobs/{id}"
+    );
+
+    let resp = send_req(
+        local,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/mcp")
+            .header(header::HOST, &local_host)
+            .header(header::AUTHORIZATION, format!("Bearer {key}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({"jsonrpc":"2.0","id":22,"method":"resources/subscribe","params":{"uri":"flowdock://queue"}}).to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let sub_res = body_json(resp).await;
+    assert!(sub_res["error"].is_null());
+
+    // Streamable HTTP SSE progress on flow_wait_job when Accept: text/event-stream + _meta.progressToken
+    let create_resp = send_req(
+        local,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/mcp")
+            .header(header::HOST, &local_host)
+            .header(header::AUTHORIZATION, format!("Bearer {key}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({
+                    "jsonrpc":"2.0","id":23,"method":"tools/call",
+                    "params":{"name":"flow_generate","arguments":{"mode":"image","prompt":"sse test","model":"nano-banana-3","aspect":"16:9","request_id":"sse-job-1"}}
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    let created_job = body_json(create_resp).await;
+    let job_id = created_job["result"]["structuredContent"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let sse_resp = send_req(
+        local,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/mcp")
+            .header(header::HOST, &local_host)
+            .header(header::AUTHORIZATION, format!("Bearer {key}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::ACCEPT, "application/json, text/event-stream")
+            .body(Body::from(
+                json!({
+                    "jsonrpc":"2.0","id":24,"method":"tools/call",
+                    "params":{
+                        "name":"flow_wait_job",
+                        "arguments":{"job_id": job_id, "timeout_sec": 5},
+                        "_meta":{"progressToken":"tok-99"}
+                    }
+                })
+                .to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(sse_resp.status(), StatusCode::OK);
+    assert!(sse_resp
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .starts_with("text/event-stream"));
+    let sse_text = String::from_utf8(
+        sse_resp
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(sse_text.contains("\"method\":\"notifications/progress\""));
+    assert!(sse_text.contains("\"progressToken\":\"tok-99\""));
+    assert!(sse_text.contains("\"id\":24"));
 
     // tools/call flow_status
     let resp = send_req(

@@ -1,74 +1,68 @@
 <div align="center">
 
-<img src="assets/icon.png" width="128" height="128" alt="FlowDock" />
+<a href="https://cluas.github.io/flowdock/"><img src="docs/img/icon.png" width="112" alt="FlowDock"></a>
 
 # FlowDock
 
-**A native macOS desktop studio and REST/MCP agent gateway for Google Flow — rewritten in Rust + NSH.**
+### Your Flow accounts. Your native studio. Any agent.
 
-[English](README.md) | [简体中文](README.zh-CN.md)
+**Nano Banana 3 native alpha & layers. Direct Omni 1.2 video editing & extension. Local MCP gateway for your coding agents.**<br>
+Connect your Google Flow accounts once, isolate every session behind its own fail-closed proxy, and create from a native macOS studio — or drive the entire pipeline over HTTP and MCP.
 
-![macOS 14+ Apple Silicon](https://img.shields.io/badge/macOS-14%2B%20Apple%20Silicon-000000?style=flat-square&logo=apple)
-![Rust Workspace](https://img.shields.io/badge/Rust-8%20crates-DE5833?style=flat-square&logo=rust)
-![NSH](https://img.shields.io/badge/UI-NSH%20AppKit-4F46E5?style=flat-square)
-![MCP](https://img.shields.io/badge/Protocol-MCP%20%2B%20REST%20v1-0EA5E9?style=flat-square)
+[![Release](https://img.shields.io/github/v/release/Cluas/flowdock?label=release&color=111111)](https://github.com/Cluas/flowdock/releases/latest)
+[![Stars](https://img.shields.io/github/stars/Cluas/flowdock?style=flat&color=111111)](https://github.com/Cluas/flowdock/stargazers)
+[![License](https://img.shields.io/badge/license-MIT-111111)](LICENSE)
+![macOS](https://img.shields.io/badge/macOS-14%2B%20Apple%20Silicon-000000?logo=apple&logoColor=white)
+![Rust](https://img.shields.io/badge/Rust-8%20crates-111111?logo=rust&logoColor=white)
+![i18n](https://img.shields.io/badge/i18n-EN%20%7C%20%E7%AE%80%20%7C%20%E7%B9%81%20%7C%20%E6%97%A5-111111)
 
-No Electron bloat. No heavy polling. Just native AppKit, an 8-crate Rust engine, and a local-first MCP gateway.
+**[Website](https://cluas.github.io/flowdock/)** &nbsp;·&nbsp; **[Docs](https://cluas.github.io/flowdock/docs.html)** &nbsp;·&nbsp; **[Releases](https://github.com/Cluas/flowdock/releases)** &nbsp;·&nbsp; **English** · [简体中文](README.zh-CN.md)
+
+<br>
+
+<img src="docs/img/workbench-alpha.png" width="900" alt="FlowDock Image Workbench showing a real Nano Banana 3 transparent RGBA cutout on a dark transparency checkerboard with v1 -> v2 (2K) -> v3 (Alpha PNG) version chain">
 
 </div>
 
----
+<br>
 
 ## Is FlowDock for you?
 
-FlowDock wraps Google Chrome profiles with strict per-profile proxy isolation, extracts generation work off the browser UI via a native Rust engine, and exposes both a desktop studio and a programmable HTTP/MCP endpoint.
+Google Flow lives inside browser tabs — one account per window, manual clicks for every edit, no version history across tools, and no way for an AI agent to call it safely. FlowDock puts all of that behind one native macOS studio and one local gateway:
 
-**FlowDock fits you well if you:**
+- **Native Nano Banana 3 Workbench**: Generate with all **15 native aspect ratios**, `1K/2K` output, `Thinking` depth (`Low / Medium / High / Extra`), one-click **`2K / 4K / 8K`** upscaling, automatic object segmentation (`Detect Objects`), **native RGBA transparent PNG** background removal, layer extraction, `#HEX` object recoloring, object removal, and **spatial move / scale / rotate** transforms.
+- **Direct Video Edit & Shot Extension**: Iterate on any clip directly inside the **Video Workbench** with Omni 1.2 Flash (`Edit` and `+4s..+10s Extend`), complete with **`v1 → v2 → v3` version chains** and **Before / After / Side-by-Side** comparison.
+- **Invisible Engine & Multi-Account Isolation**: Every Google account runs in its own isolated profile directory with AES-256-GCM macOS Keychain proxy encryption, a **fail-closed loopback proxy forwarder** (never leaks to direct internet if a proxy drops), and **pipe-only CDP** (`FD 3/4` — no open localhost debug ports).
+- **Crash-Safe & Credit-Safe (`never-resubmit`)**: SQLite WAL persists `flow_refs` the moment Flow accepts a job. If macOS sleeps or restarts, FlowDock resumes downloading instead of double-billing your credits, backed by hard per-job and daily credit caps.
+- **One Local MCP & REST Gateway (18 Tools + Live SSE Events)**: Point Claude Code, Codex, Cursor, Antigravity, or any script at `http://127.0.0.1:47831/mcp` — includes Streamable HTTP `notifications/progress` SSE, `GET /mcp` & `GET /v1/events` live event streams, `flow_poll_events`, dynamic `flowdock://` resources, full NB3 layer/upscale tools, scoped Bearer keys, and optional Cloudflare Tunnel remote access.
+- **4-Language Native UI**: Instant live switching across **English**, **简体中文**, **繁體中文**, and **日本語** — zero Electron bloat, built with Rust + NSH AppKit.
 
-- Generate images or videos across **multiple Google Flow accounts** and want each account pinned to its own Chrome profile and proxy route.
-- Want your coding agents (Claude Desktop, Cursor, Antigravity, or custom scripts) to drive Google Flow via **14 MCP tools** or a typed **REST `/v1/*` API**.
-- Prefer a lightweight **native macOS AppKit app** (`nsh` + Rust) over running a full Electron runtime.
-- Need crash-safe job tracking (`never-resubmit`) where an interrupted download resumes from saved `flow_refs` instead of spending duplicate credits.
-
-**Look elsewhere if you:**
-
-- Do not have Google Chrome installed on macOS or want a completely headless reverse-engineered API without browser login.
-- Want a cross-platform Windows/Linux GUI binary right now (the workspace is macOS-first, using macOS Keychain and `CdpPipe` FD 3/4 isolation).
+It's for you if you create heavily with Google Flow, manage multiple accounts/proxies, want real RGBA layers & spatial edits in a desktop studio, or want your AI agents to generate and iterate on visual assets locally.
 
 ---
 
 ## Quick start
 
-### 1. Prerequisites
+### 1. Run the macOS app
 
-| Dependency | Requirement | Notes |
-| :--- | :--- | :--- |
-| **macOS** | `14.0+` (`arm64` / `x86_64`) | Native AppKit UI via `nsh` + Keychain integration |
-| **Google Chrome** | Installed in `/Applications` | Located automatically via `Info.plist` |
-| **FFmpeg** | `brew install ffmpeg` | Used by `flowdock-media` for probe, lossless `concat`, and frame extraction |
-| **Rust & NSH** | `rustc` / `cargo` + `nsh 0.5.1` | Required only when building from source |
-| **cloudflared** | Optional (`brew install cloudflared`) | Uses locally installed `cloudflared` (or `FLOWDOCK_CLOUDFLARED_PATH`) for remote tunnels |
-
-### 2. Run from source
+Download the latest `FlowDock.app` from [Releases](https://github.com/Cluas/flowdock/releases), or build from source on macOS 14+ (Apple Silicon or Intel):
 
 ```sh
 git clone https://github.com/Cluas/flowdock.git
 cd flowdock
 
-# Launch the native macOS desktop app
+# Run directly in dev mode
 nsh run --target macos
 
-# Type-check Rust workspace + TSX declarations
-FLOWDOCK_TEST_VAULT=memory nsh check
-
-# Run Rust + headless UI tests
-cargo test --workspace
-FLOWDOCK_TEST_VAULT=memory nsh test
+# Package & codesign release dist/FlowDock.app
+bash scripts/build-app.sh
 ```
 
-### 3. Connect an MCP client
+> Prerequisites for building from source: Rust toolchain, `nsh 0.5.1`, and `ffmpeg` (`brew install ffmpeg`) for local media probing, frame extraction, and lossless concat.
 
-Enable **API Gateway** in FlowDock's **Settings** screen and create an API key. By default, the local server listens on `127.0.0.1:47831`.
+### 2. Connect an MCP agent
+
+Enable **Local API & MCP Gateway** in **Settings**, create a scoped API key, and add FlowDock to your agent's MCP config:
 
 ```json
 {
@@ -77,122 +71,72 @@ Enable **API Gateway** in FlowDock's **Settings** screen and create an API key. 
       "type": "http",
       "url": "http://127.0.0.1:47831/mcp",
       "headers": {
-        "Authorization": "Bearer YOUR_FLOWDOCK_API_KEY"
+        "Authorization": "Bearer fsk_YOUR_API_KEY"
       }
     }
   }
 }
 ```
 
-> Local requests enforce `Origin` (`403`) and `Host` (`421`) checks, SHA-256 hashed Bearer tokens, and a `60 req/min` rate limiter.
+Local requests enforce `Origin` (`403`) and `Host` (`421`) validation, SHA-256 hashed API keys, per-key daily credit caps, and rate limiting.
 
 ---
 
-## What's inside
+## How it fits together
 
-### 1. Per-profile isolation & fail-closed proxies
+The native AppKit studio and the local gateway at `127.0.0.1:47831` share the same 8-crate Rust core, SQLite WAL state, Keychain vault, and isolated background engine pool.
 
-Every Google account lives in its own isolated browser profile directory:
-
-- **macOS Keychain Vault**: Proxy credentials are encrypted with AES-256-GCM under a master key stored in macOS Keychain (`MacOsKeychainVault`).
-- **Fail-Closed Local Forwarder (`flowdock-proxy`)**: Spawns a loopback `127.0.0.1:0` forwarder supporting HTTP `CONNECT` and `socks5h`. Chrome connects only to loopback; if the upstream proxy fails, traffic never falls back to direct internet.
-- **Pipe-only CDP (`flowdock-chrome`)**: Communicates with Chrome over POSIX `FD 3` / `FD 4` (`CdpPipe`) with forbidden debug switches guarded — no open `--remote-debugging-port` on localhost.
-
-### 2. "Let Chrome Rest" & crash-safe execution
-
-Instead of keeping heavy DOM observers running during long video renders:
-
-| Path | How FlowDock handles it | Why it matters |
-| :--- | :--- | :--- |
-| **Control & submission** | Chrome session + `batchexecute` RPC | Uses real authenticated browser state cleanly |
-| **Media fetch & polling** | `LightWatch` + HTTP/2 `flowread` | Minimal browser footprint while generations run |
-| **Crash recovery** | SQLite WAL + persisted `flow_refs` | `never-resubmit` recovery avoids double-billing after restarts |
-| **Post-processing** | Local `ffmpeg` pipeline (`flowdock-media`) | Lossless `concat`, last-frame extraction, image/video probing |
-
-### 3. Native desktop UI (7 screens)
-
-Built with **NSH 0.5.1** (`--template mixed`) rendering to native AppKit views via a `FlowDockEngine` bridge:
-
-- **Studio** (`StudioScreen`) — Prompt composer, model/aspect/batch/voice/character selectors, quick generate
-- **Queue** (`QueueScreen`) — Active & queued jobs, step status, cancel & retry state
-- **Library** (`LibraryScreen`) — Generated images/videos, Finder reveal (`openInFinder`), extend/edit/upscale actions
-- **Characters** (`CharactersScreen`) — Reusable subject identities & reference assets
-- **Profiles** (`ProfilesScreen`) — Browser accounts, per-profile proxy settings, isolated launch
-- **Browsers** (`BrowsersScreen`) — Live Chrome session inspection and frame capture
-- **Settings** (`SettingsScreen`) — API gateway port/status, scoped API keys, OAuth 2.1, Cloudflare Tunnel controls
-
-### 4. Agent gateway: 14 MCP tools & REST `/v1/*`
-
-Local API (`127.0.0.1:47831`) and optional remote OAuth 2.1 listener (`127.0.0.1:47832` via `cloudflared`):
-
-| Category | MCP Tools | REST Endpoints |
-| :--- | :--- | :--- |
-| **Discovery & Status** | `flow_status`, `flow_models`, `flow_list_voices` | `GET /v1/health`, `GET /v1/status`, `GET /v1/models`, `GET /v1/voices`, `GET /v1/openapi.json` |
-| **Characters** | `flow_list_characters`, `flow_create_character` | `GET/POST /v1/characters`, `PATCH /v1/characters/{id}` |
-| **References & Jobs** | `flow_upload_reference`, `flow_generate`, `flow_get_job`, `flow_wait_job`, `flow_list_jobs`, `flow_cancel_job` | `POST /v1/references`, `GET/POST /v1/jobs`, `GET /v1/jobs/{id}`, `GET /v1/jobs/{id}/wait`, `POST /v1/jobs/{id}/cancel` |
-| **Video & Image Ops** | `flow_upscale` (`flow_extend_video`, `flow_edit_video` gated*) | `POST /v1/outputs/{id}/upscale`, `GET/HEAD /v1/outputs/{id}/content` (`*/extend`, `*/edit` gated*) |
-| **Remote OAuth 2.1** | — | `POST /oauth/register`, `/oauth/authorize`, `/oauth/token`, `/oauth/revoke`, `/.well-known/oauth-authorization-server` |
-
-> *Note: `VideoExtend` / `VideoEdit` automation fails closed (returning a validation error without charging credits) until timeline controls are finalized, and built-in watermark/logo removal requires an external logo engine.*
+<img src="docs/img/architecture.svg" width="900" alt="FlowDock Architecture: Native macOS Studio and AI Agents connect to the 8-crate Rust Core, which orchestrates isolated background sessions against Google Flow Ultra">
 
 ---
 
-## Architecture
+## What it does
 
-```
-  App.tsx + src/ui/* (7 NSH Screens)
-           │  native_module("flowdock/native")
-           ▼
-  src/lib.rs (FlowDockEngine · 4-thread Tokio runtime)
-           │
-           ▼
-  flowdock-service (App state, profile orchestration, queue & API wiring)
-   ├── flowdock-domain   Shared models, validation, errors
-   ├── flowdock-store    SQLite WAL persistence + macOS Keychain AES-256-GCM vault
-   ├── flowdock-proxy    Fail-closed local 127.0.0.1 HTTP/CONNECT/socks5h forwarder
-   ├── flowdock-chrome   Info.plist locator, FD 3/4 CdpPipe, forbidden-switch guard
-   ├── flowdock-flow     batchexecute, HTTP/2 flowread, LightWatch, JobQueue
-   ├── flowdock-media    ffmpeg probe/concat/last-frame + logo cleanup
-   └── flowdock-api      axum REST /v1/*, OpenAPI 3.1, MCP (14 tools), OAuth 2.1, cloudflared
-```
+### Nano Banana 3: Layers, RGBA Alpha & Spatial Control
+
+Click **Detect Objects** on any image to run Flow Ultra's native segmentation and overlay interactive bounding boxes directly on the viewport. Select any object to **Edit**, **Remove BG (RGBA PNG)**, **Extract Layer**, **Recolor (`#HEX`)**, **Remove**, or **Move / Scale / Rotate** with a live dashed preview box.
+
+<table>
+<tr>
+<td width="50%">
+<img src="docs/img/workbench-spatial.png" alt="NB3 object segmentation bounding boxes and rotated dashed spatial transform preview">
+</td>
+<td width="50%">
+<img src="docs/img/workbench-edit.png" alt="Image Workbench with all 15 aspect ratios, NB3 1K/2K, Thinking depth, and 2K/4K/8K upscale bar">
+</td>
+</tr>
+</table>
+
+### Multilingual Native Studio (`EN` · `简体中文` · `繁體中文` · `日本語`)
+
+Switch languages anytime in **Settings** or from the **`⌘K` Command Palette** — every screen, workbench panel, and macOS application menu updates immediately and persists in SQLite.
+
+<table>
+<tr>
+<td width="50%">
+<img src="docs/img/studio-zh.png" alt="FlowDock Studio in Simplified Chinese showing NB3 1K/2K, Thinking level, and 14 aspect ratios">
+</td>
+<td width="50%">
+<img src="docs/img/workbench-ja.png" alt="FlowDock Image Workbench Layers tab in Japanese">
+</td>
+</tr>
+</table>
 
 ---
 
-## Building, signing & release
-
-Local unsigned / Developer ID app and DMG packaging:
+## Development & Verification
 
 ```sh
-# Build FlowDock.app (uses FLOWDOCK_SIGN_IDENTITY or auto-detects Developer ID Application, else ad-hoc)
-./scripts/build-app.sh
+# Rust workspace unit & service tests (offline, zero browser calls)
+cargo test --workspace
 
-# Build + wrap into compressed DMG + SHA-256
-./scripts/package-dmg.sh
+# Headless NSH UI test suite (8 tests including i18n & NB3 controls)
+FLOWDOCK_TEST_VAULT=memory nsh test App.test.tsx
 
-# Optional: Developer ID signing + Apple Notarization + Gatekeeper stapling
-FLOWDOCK_SIGN_IDENTITY="Developer ID Application: Your Name (TEAMID)" \
-FLOWDOCK_NOTARIZE=1 \
-APPLE_NOTARY_KEY_PATH=/path/to/AuthKey_KEYID.p8 \
-APPLE_NOTARY_KEY_ID=KEYID \
-APPLE_NOTARY_ISSUER_ID=ISSUER_UUID \
-./scripts/package-dmg.sh
+# Reclaim Cargo build cache after packaging
+cargo clean
 ```
-
-Push a `v*` tag (or trigger `workflow_dispatch`) to run [`.github/workflows/release.yml`](.github/workflows/release.yml). When the repository configures these six GitHub Actions secrets, CI automatically builds, signs with Hardened Runtime, notarizes, staples, and publishes `FlowDock-<version>-arm64.dmg` + `.sha256`:
-
-- `APPLE_DEVELOPER_ID_P12_BASE64`, `APPLE_DEVELOPER_ID_P12_PASSWORD`, `APPLE_KEYCHAIN_PASSWORD`
-- `APPLE_NOTARY_KEY_BASE64`, `APPLE_NOTARY_KEY_ID`, `APPLE_NOTARY_ISSUER_ID`
-
----
-
-## Privacy & disclaimer
-
-- All profiles, job records, and generated outputs stay locally under `~/Library/Application Support/FlowDock` (overridable via `FLOWDOCK_DATA_DIR`), with secrets stored in **macOS Keychain**.
-- FlowDock sends **no telemetry** anywhere other than the Google Flow and upstream proxy endpoints you configure.
-- FlowDock is an independent client and is not affiliated with or endorsed by Google. Use responsibly within applicable terms of service.
-
----
 
 ## License
 
-MIT
+[MIT](LICENSE)

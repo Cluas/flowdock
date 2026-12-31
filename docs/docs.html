@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>Documentation — FlowDock</title>
+  <link rel="icon" href="img/icon.png" type="image/png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="container nav-inner">
+      <a class="brand" href="./">
+        <img src="img/icon.png" alt="FlowDock" width="28" height="28">
+        <span>FlowDock</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="./" data-i18n="nav.home">Home</a>
+        <a href="docs.html" class="active" data-i18n="nav.docs">Docs</a>
+        <a href="#mcp-reference">MCP &amp; API</a>
+        <a href="#nb3-layers">NB3 Layers</a>
+      </nav>
+      <div class="nav-right">
+        <div class="lang-switch" role="group" aria-label="Language">
+          <button class="lang-btn" data-lang="en">EN</button>
+          <button class="lang-btn" data-lang="zh-CN">简</button>
+          <button class="lang-btn" data-lang="zh-TW">繁</button>
+          <button class="lang-btn" data-lang="ja">日</button>
+        </div>
+        <a class="btn btn-sm" href="https://github.com/Cluas/flowdock" target="_blank" rel="noreferrer">GitHub</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="container docs-shell">
+    <aside class="docs-toc" aria-label="Documentation Navigation">
+      <div class="toc-group" data-i18n="doc.groupStart">Getting Started</div>
+      <a href="#getting-started" data-i18n="doc.tocInstall">Install &amp; Setup</a>
+      <a href="#nb3-studio" data-i18n="doc.tocNb3">Nano Banana 3 Studio</a>
+      <a href="#nb3-layers" data-i18n="doc.tocLayers">Layers, Alpha &amp; Spatial</a>
+      <a href="#video-workbench" data-i18n="doc.tocVideo">Video Workbench</a>
+
+      <div class="toc-group" data-i18n="doc.groupCore">Core &amp; Security</div>
+      <a href="#accounts-security" data-i18n="doc.tocSecurity">Accounts &amp; Isolation</a>
+      <a href="#i18n-shortcuts" data-i18n="doc.tocI18n">i18n &amp; Shortcuts</a>
+
+      <div class="toc-group" data-i18n="doc.groupApi">Agents &amp; Automation</div>
+      <a href="#mcp-reference" data-i18n="doc.tocMcp">MCP &amp; REST API</a>
+      <a href="#development" data-i18n="doc.tocDev">Build &amp; Testing</a>
+    </aside>
+
+    <article class="docs-content">
+      <section id="getting-started">
+        <span class="pill">v0.3.0</span>
+        <h1 style="margin-top:10px;" data-i18n="doc.h1">FlowDock Documentation</h1>
+        <p data-i18n="doc.intro">
+          Complete guide to installing FlowDock on macOS, using Nano Banana 3 native alpha &amp; spatial controls, managing isolated accounts, and connecting AI agents over MCP and REST.
+        </p>
+
+        <h2 data-i18n="doc.prereq">Prerequisites</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Dependency</th><th>Requirement</th><th>Purpose</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><strong>macOS</strong></td><td>14.0+ (Apple Silicon / Intel)</td><td>Native AppKit UI (NSH) &amp; Keychain Vault</td></tr>
+              <tr><td><strong>Browser Engine</strong></td><td>Embedded CEF or Google Chrome</td><td>Silent background Flow Ultra execution</td></tr>
+              <tr><td><strong>FFmpeg</strong></td><td><code>brew install ffmpeg</code></td><td>Media probe, last-frame extraction, lossless concat</td></tr>
+              <tr><td><strong>Rust + NSH</strong></td><td><code>cargo</code> + <code>nsh 0.5.1</code></td><td>Only required when compiling from source</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <h2 data-i18n="doc.firstRun">First-Time Setup</h2>
+        <ul>
+          <li data-i18n="doc.step1">Launch <code>FlowDock.app</code> and open <strong>Accounts</strong> (<code>⌘4</code>).</li>
+          <li data-i18n="doc.step2">Click <strong>Add Account</strong>, optionally attach an HTTP/HTTPS/SOCKS5 proxy, and click <strong>Sign In</strong> to authenticate Google Flow once in an interactive window.</li>
+          <li data-i18n="doc.step3">Return to <strong>Studio</strong> (<code>⌘1</code>) — FlowDock automatically wakes the isolated background engine whenever jobs enter the queue.</li>
+        </ul>
+      </section>
+
+      <section id="nb3-studio">
+        <h2 data-i18n="doc.nb3Title">Nano Banana 3 Studio Controls</h2>
+        <p data-i18n="doc.nb3Desc">
+          FlowDock natively exposes Google Flow Ultra's full Nano Banana 3 generation surface inside both Studio and the Library Image Workbench.
+        </p>
+        <ul>
+          <li><strong>15 Native Aspect Ratios</strong>: Standard (<code>16:9</code>, <code>4:3</code>, <code>1:1</code>, <code>3:4</code>, <code>9:16</code>), Panoramic/Ultrawide (<code>21:9</code>, <code>3:2</code>, <code>5:4</code>, <code>4:1</code>, <code>8:1</code>), Tall/Social (<code>4:5</code>, <code>2:3</code>, <code>1:4</code>, <code>1:8</code>), plus <code>Original</code> in Edit mode.</li>
+          <li><strong>NB3 Resolution &amp; Thinking</strong>: Select <code>1K</code> or <code>2K</code> generation resolution and <code>Low / Medium / High / Extra</code> thinking depth at <code>0 credits</code>.</li>
+          <li><strong>2K / 4K / 8K Image Upscaling</strong>: Click <code>2K</code>, <code>4K</code>, or <code>8K</code> in the Image Workbench utility bar to capture Flow's native upscaled PNG into your version chain.</li>
+          <li><strong>True RGBA Alpha Detection</strong>: Downloaded PNGs are scanned pixel-by-pixel (<code>alpha &lt; 250</code>) so genuine transparent cutouts automatically display the dark checkerboard backdrop and <code>RGBA</code> badge, while opaque 2K/4K upscales do not trigger false positives.</li>
+        </ul>
+      </section>
+
+      <section id="nb3-layers">
+        <h2 data-i18n="doc.layersTitle">NB3 Layers, Alpha &amp; Spatial Control</h2>
+        <p data-i18n="doc.layersDesc">
+          Open any image in <strong>Library → Edit Image → Layers · NB3</strong> to inspect and manipulate individual objects non-destructively.
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Action</th><th>Flow Ultra Engine Operation</th><th>Output Variant</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><strong>Detect Objects</strong></td><td>Activates Flow's <code>Select</code> tool, reads all <code>button.segment-box</code> masks, caches normalized permille boxes in SQLite</td><td>Interactive overlay</td></tr>
+              <tr><td><strong>Edit</strong></td><td>Localized object prompt via <code>&lt;flow-segment-prompt-box&gt;</code></td><td><span class="pill">Edited</span></td></tr>
+              <tr><td><strong>Remove BG</strong></td><td><code>Remove background [NB3]</code> exporting native transparent RGBA PNG</td><td><span class="pill pill-green">Alpha PNG</span></td></tr>
+              <tr><td><strong>Extract</strong></td><td><code>Extract [NB3]</code> decomposing the subject into an isolated transparent layer</td><td><span class="pill pill-green">Layer</span></td></tr>
+              <tr><td><strong>Recolor</strong></td><td>Drives Flow's Color picker with any curated swatch or <code>#RRGGBB</code> hex value</td><td><span class="pill">Recolored</span></td></tr>
+              <tr><td><strong>Remove</strong></td><td>Removes the selected object and inpaints the background</td><td><span class="pill">Cleaned</span></td></tr>
+              <tr><td><strong>Spatial</strong></td><td>Move X/Y, Scale (40%–200%), Rotate (-180°..+180°) with live dashed preview box mapped to smooth CDP drags on <code>&lt;flow-segment-transformer&gt;</code></td><td><span class="pill">Moved</span></td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="video-workbench">
+        <h2 data-i18n="doc.videoTitle">Video Workbench &amp; Version Chains</h2>
+        <p data-i18n="doc.videoDesc">
+          Every generated or edited image and video tracks its parent output via <code>parent_output_id</code>, building an automatic <code>v1 → v2 → v3</code> history strip inside the Workbench.
+        </p>
+        <ul>
+          <li><strong>Direct Video Edit (Omni 1.2 Flash)</strong>: Modify weather, lighting, subjects, or style directly on an existing video clip.</li>
+          <li><strong>Shot Extension (<code>+4s / +6s / +8s / +10s</code>)</strong>: Continue camera movement and action smoothly from the end of a clip via Flow's Scene Builder timeline.</li>
+          <li><strong>Before / After / Side-by-Side</strong>: Compare any iteration against its parent directly in the Cinema viewport.</li>
+        </ul>
+      </section>
+
+      <section id="accounts-security">
+        <h2 data-i18n="doc.secTitle">Accounts, Proxies &amp; Security</h2>
+        <ul>
+          <li><strong>macOS Keychain Vault</strong>: Proxy passwords and tunnel tokens are encrypted with AES-256-GCM under a master key stored in macOS Keychain.</li>
+          <li><strong>Fail-Closed Loopback Forwarder</strong>: Each proxied profile runs a local <code>127.0.0.1:0</code> HTTP CONNECT / SOCKS5h bridge. If the upstream proxy fails, connections terminate cleanly rather than leaking to direct internet.</li>
+          <li><strong>Pipe-Only CDP</strong>: Controlled sessions communicate exclusively over POSIX <code>FD 3/4</code> pipes with zero localhost debugging ports exposed.</li>
+          <li><strong>Never-Resubmit &amp; Credit Caps</strong>: Hard per-job and per-day credit limits fail closed before clicking Generate; persisted <code>flow_refs</code> ensure restarts resume downloads without double billing.</li>
+        </ul>
+      </section>
+
+      <section id="i18n-shortcuts">
+        <h2 data-i18n="doc.i18nTitle">Internationalization &amp; Shortcuts</h2>
+        <p data-i18n="doc.i18nDesc">
+          FlowDock natively supports <strong>English</strong>, <strong>简体中文</strong>, <strong>繁體中文</strong>, and <strong>日本語</strong>. Switch anytime in <strong>Settings → Language</strong> or via <code>⌘K</code>.
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Shortcut</th><th>Action</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>⌘K</code></td><td>Open Command Palette (jump screens, switch language, pause queue)</td></tr>
+              <tr><td><code>⌘1</code> – <code>⌘6</code></td><td>Switch between Studio, Queue, Library, Accounts, Characters, Settings</td></tr>
+              <tr><td><code>⌘7</code></td><td>Open Engine Diagnostics (live session inspection &amp; human takeover)</td></tr>
+              <tr><td><code>⌘↩</code></td><td>Submit current Studio prompt / batch</td></tr>
+              <tr><td><code>←</code> / <code>→</code> / <code>F</code></td><td>Navigate &amp; favorite items inside Library Workbench</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="mcp-reference">
+        <h2 data-i18n="doc.mcpTitle">MCP &amp; REST API Reference</h2>
+        <p data-i18n="doc.mcpDesc">
+          Enable the local gateway in <strong>Settings → Local API &amp; MCP Gateway</strong> (default <code>127.0.0.1:47831</code>). Both MCP (<code>POST /mcp</code>) and REST (<code>/v1/*</code>) require <code>Authorization: Bearer fsk_…</code>.
+        </p>
+
+        <div class="code-block">
+          <div class="code-head">
+            <span>MCP Client Config (Claude Code / Cursor / Codex / Antigravity)</span>
+            <button class="copy-btn" data-copy>Copy</button>
+          </div>
+          <pre><code>{
+  "mcpServers": {
+    "flowdock": {
+      "type": "http",
+      "url": "http://127.0.0.1:47831/mcp",
+      "headers": {
+        "Authorization": "Bearer fsk_YOUR_API_KEY"
+      }
+    }
+  }
+}</code></pre>
+        </div>
+
+        <h3>Real-Time Progress, Events &amp; Dynamic Resources</h3>
+        <ul>
+          <li><strong>Streamable HTTP Progress (<code>POST /mcp</code>)</strong>: Call <code>flow_wait_job</code> with <code>Accept: text/event-stream</code> and <code>params._meta.progressToken</code> to receive live <code>notifications/progress</code> frames (<code>0.05 → 1.0</code>) for every stage transition before the final JSON-RPC reply.</li>
+          <li><strong>Server-Initiated MCP SSE (<code>GET /mcp</code>)</strong>: Subscribe to live <code>notifications/resources/updated</code> and <code>notifications/message</code> alerts (including <code>needs_human</code> verification holds).</li>
+          <li><strong>REST Event Stream (<code>GET /v1/events?cursor=0</code>)</strong> &amp; <strong>Universal Long-Poll (<code>flow_poll_events</code>)</strong>: Cursor-based delta stream for job creation, stage progress, completion, failure, and account alerts.</li>
+          <li><strong>Dynamic MCP Resources</strong>: Read or <code>resources/subscribe</code> to <code>flowdock://guide</code>, <code>flowdock://queue</code>, <code>flowdock://accounts</code>, and template <code>flowdock://jobs/{id}</code>.</li>
+        </ul>
+
+        <h3>Available MCP Tools (18)</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Tool</th><th>Scope</th><th>Description</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><code>flow_status</code></td><td><code>read</code></td><td>Account pool health, active jobs, credits, <code>eventCursor</code>, and <code>actionRequired</code> alerts</td></tr>
+              <tr><td><code>flow_models</code></td><td><code>read</code></td><td>Supported models, all 15 image aspect ratios, NB3 capabilities, and credit pricing</td></tr>
+              <tr><td><code>flow_list_voices</code></td><td><code>read</code></td><td>30 studio voice presets with gender and pitch descriptions</td></tr>
+              <tr><td><code>flow_list_characters</code></td><td><code>read</code></td><td>List shared cast characters ready for <code>@Name</code> mentions</td></tr>
+              <tr><td><code>flow_create_character</code></td><td><code>characters</code></td><td>Create a reusable character with portrait and voice preset</td></tr>
+              <tr><td><code>flow_upload_reference</code></td><td><code>generate</code></td><td>Stage a reference image (<code>file_path</code> or <code>data_base64</code>) or video</td></tr>
+              <tr><td><code>flow_generate</code></td><td><code>generate</code></td><td>Enqueue idempotent image/video generation (supports 15 ratios, <code>thinkingLevel</code>, <code>transparentBg</code>)</td></tr>
+              <tr><td><code>flow_get_job</code></td><td><code>read</code></td><td>Fetch job status, stage, progress (<code>0..1</code>), signed download URLs, and outputs</td></tr>
+              <tr><td><code>flow_wait_job</code></td><td><code>read</code></td><td>Wait for terminal state; streams live <code>notifications/progress</code> over SSE when <code>_meta.progressToken</code> is sent</td></tr>
+              <tr><td><code>flow_poll_events</code></td><td><code>read</code></td><td>Cursor-based long-poll for job progress, completions, and <code>needs_human</code> alerts</td></tr>
+              <tr><td><code>flow_list_jobs</code></td><td><code>read</code></td><td>Paginated job history</td></tr>
+              <tr><td><code>flow_cancel_job</code></td><td><code>generate</code></td><td>Cancel a queued or running job</td></tr>
+              <tr><td><code>flow_edit_image</code></td><td><code>generate</code></td><td>Edit an existing image output with Nano Banana 3 / 2.1 (supports 15 ratios &amp; <code>original</code>)</td></tr>
+              <tr><td><code>flow_detect_objects</code></td><td><code>read</code></td><td>Detect or fetch Nano Banana 3 object segmentation bounding boxes for an image output</td></tr>
+              <tr><td><code>flow_layer_edit</code></td><td><code>generate</code></td><td>Run NB3 layer &amp; spatial controls (<code>edit</code>, <code>remove_background</code>, <code>extract_layer</code>, <code>recolor</code>, <code>remove_object</code>, <code>transform</code>)</td></tr>
+              <tr><td><code>flow_edit_video</code></td><td><code>generate</code></td><td>Direct edit an existing video output</td></tr>
+              <tr><td><code>flow_extend_video</code></td><td><code>generate</code></td><td>Extend an existing video clip (<code>+4s..+10s</code>)</td></tr>
+              <tr><td><code>flow_upscale</code></td><td><code>generate</code></td><td>Upscale video (<code>720p/1080p</code>) or image (<code>target: "2k" | "4k" | "8k"</code>)</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="development">
+        <h2 data-i18n="doc.devTitle">Build, Test &amp; Cache Cleanup</h2>
+        <div class="code-block">
+          <div class="code-head">
+            <span>zsh</span>
+            <button class="copy-btn" data-copy>Copy</button>
+          </div>
+          <pre><code># Run offline Rust unit &amp; service tests
+cargo test --workspace
+
+# Run headless NSH UI test suite (8 tests)
+FLOWDOCK_TEST_VAULT=memory nsh test App.test.tsx
+
+# Package size-optimized Release FlowDock.app (LTO + strip + opt-level=z)
+bash scripts/build-app.sh
+
+# Clean Cargo build artifacts to reclaim disk space
+cargo clean</code></pre>
+        </div>
+      </section>
+    </article>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <span>FlowDock Docs · v0.3.0</span>
+      <a href="./" data-i18n="nav.home">Home</a>
+    </div>
+  </footer>
+
+  <script src="site.js"></script>
+</body>
+</html>

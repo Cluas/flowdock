@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>FlowDock — Native macOS Visual Studio &amp; MCP Gateway for Google Flow</title>
+  <meta name="description" content="Native macOS desktop studio and local MCP/REST agent gateway for Google Flow Ultra: Nano Banana 3 RGBA alpha layers, spatial transforms, 15 ratios, 2K–8K upscale, and Omni 1.2 video editing.">
+  <link rel="icon" href="img/icon.png" type="image/png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="container nav-inner">
+      <a class="brand" href="./">
+        <img src="img/icon.png" alt="FlowDock" width="28" height="28">
+        <span>FlowDock</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#features" data-i18n="nav.features">Features</a>
+        <a href="#architecture" data-i18n="nav.architecture">Architecture</a>
+        <a href="#quickstart" data-i18n="nav.quickstart">Quick Start</a>
+        <a href="docs.html" data-i18n="nav.docs">Docs</a>
+      </nav>
+      <div class="nav-right">
+        <div class="lang-switch" role="group" aria-label="Language">
+          <button class="lang-btn" data-lang="en">EN</button>
+          <button class="lang-btn" data-lang="zh-CN">简</button>
+          <button class="lang-btn" data-lang="zh-TW">繁</button>
+          <button class="lang-btn" data-lang="ja">日</button>
+        </div>
+        <a class="btn btn-sm" href="https://github.com/Cluas/flowdock" target="_blank" rel="noreferrer">GitHub</a>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="container">
+        <div class="hero-badge">
+          <span class="hero-dot"></span>
+          <span data-i18n="hero.badge">v0.3.0 · macOS Native AppKit · Rust + NSH · EN / 简 / 繁 / 日</span>
+        </div>
+        <h1 data-i18n="hero.title">Your Flow accounts.<br>Your native studio. Any agent.</h1>
+        <p class="hero-sub" data-i18n="hero.sub">
+          Nano Banana 3 native RGBA transparent layers, spatial object transforms, 15 aspect ratios, 2K–8K upscaling, Omni 1.2 direct video editing, and a local MCP gateway — all inside one fast macOS app.
+        </p>
+        <div class="hero-actions">
+          <a class="btn btn-primary" href="https://github.com/Cluas/flowdock/releases" target="_blank" rel="noreferrer" data-i18n="hero.download">Download for macOS</a>
+          <a class="btn" href="docs.html" data-i18n="hero.docs">Read the Docs</a>
+          <a class="btn" href="#quickstart" data-i18n="hero.mcp">Connect MCP Agent</a>
+        </div>
+        <div class="hero-frame">
+          <img
+            src="img/workbench-alpha.png"
+            alt="FlowDock Image Workbench displaying a real Nano Banana 3 transparent RGBA cutout on a dark transparency checkerboard"
+            width="1366"
+            height="911"
+            fetchpriority="high"
+          >
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="features">
+      <div class="container">
+        <div class="section-eyebrow" data-i18n="feat.eyebrow">WHY FLOWDOCK</div>
+        <h2 class="section-title" data-i18n="feat.title">Everything Google Flow Ultra can do — out of browser tabs</h2>
+        <p class="section-lead" data-i18n="feat.lead">
+          Zero Electron overhead. Built with an 8-crate Rust engine and native AppKit views so creative iteration and agent automation stay quiet, isolated, and crash-safe.
+        </p>
+
+        <div class="grid-3">
+          <div class="card">
+            <h3 data-i18n="card1.title">Nano Banana 3 Alpha &amp; Layers</h3>
+            <p data-i18n="card1.desc">Detect objects automatically, remove backgrounds to true RGBA PNG with live checkerboard preview, extract isolated layers, recolor by #HEX, or erase objects cleanly.</p>
+          </div>
+          <div class="card">
+            <h3 data-i18n="card2.title">Spatial Control &amp; 1K–8K</h3>
+            <p data-i18n="card2.desc">Move, scale, and rotate detected subjects with a live dashed preview box. Switch across all 15 native aspect ratios, NB3 1K/2K + Thinking depth, and 2K/4K/8K upscaling.</p>
+          </div>
+          <div class="card">
+            <h3 data-i18n="card3.title">Video Workbench &amp; Version Chains</h3>
+            <p data-i18n="card3.desc">Run Omni 1.2 Flash direct video edits and +4s..+10s extensions with automatic v1 → v2 → v3 version history and Current / Before / Side-by-Side comparison.</p>
+          </div>
+          <div class="card">
+            <h3 data-i18n="card4.title">Fail-Closed Multi-Account Isolation</h3>
+            <p data-i18n="card4.desc">Each account gets its own profile directory, Keychain AES-256-GCM proxy vault, fail-closed loopback forwarder, and FD 3/4 pipe-only CDP with no open debug ports.</p>
+          </div>
+          <div class="card">
+            <h3 data-i18n="card5.title">Never-Resubmit Crash Recovery</h3>
+            <p data-i18n="card5.desc">SQLite WAL records Flow references immediately after submission so restarts resume downloads instead of double-charging credits, guarded by per-job &amp; daily caps.</p>
+          </div>
+          <div class="card">
+            <h3 data-i18n="card6.title">Local MCP &amp; REST Gateway</h3>
+            <p data-i18n="card6.desc">18 MCP tools + real-time SSE progress &amp; event streams. Connect Claude Code, Codex, Cursor, or Antigravity to 127.0.0.1:47831/mcp with scoped Bearer keys and optional Cloudflare Tunnel access.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="container">
+        <div class="section-eyebrow" data-i18n="show.eyebrow">VISUAL WORKBENCH</div>
+        <h2 class="section-title" data-i18n="show.title">Built for precision iteration &amp; global teams</h2>
+        <p class="section-lead" data-i18n="show.lead">
+          Every screenshot below is rendered directly by FlowDock on macOS — featuring NB3 spatial transforms, 15 native ratios, and instant 4-language UI switching.
+        </p>
+        <div class="grid-2">
+          <article class="shot-card">
+            <img src="img/workbench-spatial.png" alt="NB3 object segmentation boxes and spatial transform preview" width="1360" height="860" loading="lazy">
+            <div class="shot-meta">
+              <h3 data-i18n="shot1.title">Object Segmentation &amp; Spatial Transform</h3>
+              <p data-i18n="shot1.desc">Interactive object boxes overlaid on the viewport with live move, scale, and rotation preview before dispatching to Flow Ultra.</p>
+            </div>
+          </article>
+          <article class="shot-card">
+            <img src="img/workbench-edit.png" alt="Image Workbench with all 15 aspect ratios and 2K/4K/8K upscale bar" width="1360" height="860" loading="lazy">
+            <div class="shot-meta">
+              <h3 data-i18n="shot2.title">15 Native Ratios · NB3 Thinking · 2K/4K/8K</h3>
+              <p data-i18n="shot2.desc">Reframe images from 8:1 banners to 1:8 skyscrapers, tune NB3 thinking depth, and trigger 2K/4K/8K upscales in one click.</p>
+            </div>
+          </article>
+          <article class="shot-card">
+            <img src="img/studio-zh.png" alt="FlowDock Studio in Simplified Chinese" width="1360" height="860" loading="lazy">
+            <div class="shot-meta">
+              <h3 data-i18n="shot3.title">Batch Studio in 简体中文 / 繁體中文</h3>
+              <p data-i18n="shot3.desc">Multi-line batch prompting, auto-pool account scheduling, NB3 1K/2K + Alpha PNG toggle, and full CJK typography.</p>
+            </div>
+          </article>
+          <article class="shot-card">
+            <img src="img/workbench-ja.png" alt="FlowDock Layers Workbench in Japanese" width="1360" height="860" loading="lazy">
+            <div class="shot-meta">
+              <h3 data-i18n="shot4.title">Native Japanese &amp; English UI</h3>
+              <p data-i18n="shot4.desc">Switch seamlessly between English, 简体中文, 繁體中文, and 日本語 from Settings or the ⌘K Command Palette.</p>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="architecture">
+      <div class="container">
+        <div class="section-eyebrow" data-i18n="arch.eyebrow">HOW IT FITS TOGETHER</div>
+        <h2 class="section-title" data-i18n="arch.title">One local Rust core powering both Studio and Agents</h2>
+        <p class="section-lead" data-i18n="arch.lead">
+          The macOS desktop studio and the local MCP/REST server share the exact same queue, Keychain proxy vault, media pipeline, and isolated Google Flow engine pool.
+        </p>
+        <div class="arch-wrap">
+          <img src="img/architecture.svg" alt="FlowDock 8-crate Rust architecture diagram" width="960" height="360" loading="lazy">
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="quickstart">
+      <div class="container">
+        <div class="section-eyebrow" data-i18n="qs.eyebrow">QUICK START</div>
+        <h2 class="section-title" data-i18n="qs.title">Up and running in two minutes</h2>
+        <div class="grid-2">
+          <div class="card">
+            <h3 data-i18n="qs.buildTitle">1. Build &amp; launch on macOS</h3>
+            <div class="code-block">
+              <div class="code-head">
+                <span>zsh</span>
+                <button class="copy-btn" data-copy>Copy</button>
+              </div>
+              <pre><code>git clone https://github.com/Cluas/flowdock.git
+cd flowdock
+
+# Run native macOS app
+nsh run --target macos
+
+# Build signed Release FlowDock.app
+bash scripts/build-app.sh</code></pre>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3 data-i18n="qs.mcpTitle">2. Connect any MCP coding agent</h3>
+            <div class="code-block">
+              <div class="code-head">
+                <span>mcp.json</span>
+                <button class="copy-btn" data-copy>Copy</button>
+              </div>
+              <pre><code>{
+  "mcpServers": {
+    "flowdock": {
+      "type": "http",
+      "url": "http://127.0.0.1:47831/mcp",
+      "headers": {
+        "Authorization": "Bearer fsk_YOUR_API_KEY"
+      }
+    }
+  }
+}</code></pre>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <span>FlowDock · MIT License · Built with Rust &amp; NSH</span>
+      <div style="display:flex;gap:18px;">
+        <a href="docs.html" data-i18n="nav.docs">Docs</a>
+        <a href="https://github.com/Cluas/flowdock" target="_blank" rel="noreferrer">GitHub</a>
+        <a href="https://github.com/Cluas/flowdock/releases" target="_blank" rel="noreferrer">Releases</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="site.js"></script>
+</body>
+</html>

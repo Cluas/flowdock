@@ -8,6 +8,7 @@ import type {
   ProxyChange,
   ProxyCheck,
 } from "../bridge";
+import { t } from "../i18n";
 import { Icon } from "./icons";
 import {
   ActionButton,
@@ -61,21 +62,21 @@ function chromeTone(state: Profile["chrome"]["state"]): PillTone {
 function chromeStatusText(p: Profile): string {
   switch (p.chrome.state) {
     case "running":
-      if (p.chrome.mode === "plain") return "Running · Sign-In";
-      return p.chrome.engine === "cef" ? "Running · Embedded" : "Running · Headless";
+      if (p.chrome.mode === "plain") return t("profiles.signInActive");
+      return t("profiles.engineActive");
     case "starting":
-      return "Starting…";
+      return t("worker.wakingEngine");
     case "stopping":
-      return "Stopping…";
+      return t("profiles.stop") + "…";
     case "error":
-      return "Error";
+      return t("worker.connectionIssue");
     default:
-      return "Stopped";
+      return t("profiles.standby");
   }
 }
 
 function proxySummaryText(p: Profile): string {
-  if (!p.proxy) return "Direct";
+  if (!p.proxy) return t("profiles.direct");
   const chk = p.proxy.lastCheck;
   if (!chk) return p.proxy.host;
   if (!chk.ok) return `${p.proxy.host} · Proxy failed`;
@@ -151,22 +152,22 @@ export function ProfilesScreen(props: {
   const filterOptions = computed<ChipOption<ProfileFilter>[]>(() => {
     const c = counts();
     return [
-      { value: "all", label: "All", badge: String(c.all) },
+      { value: "all", label: t("common.all"), badge: String(c.all) },
       {
         value: "running",
-        label: "Live",
+        label: t("profiles.active"),
         badge: String(c.running),
         dotColor: c.running > 0 ? STUDIO.tones.success.dot : STUDIO.textTertiary,
       },
       {
         value: "signin",
-        label: "Needs Sign-in",
+        label: t("profiles.needsSignIn"),
         badge: String(c.signin),
         dotColor: c.signin > 0 ? STUDIO.tones.warn.dot : STUDIO.textTertiary,
       },
       {
         value: "issues",
-        label: "Issues",
+        label: t("profiles.issues"),
         badge: String(c.issues),
         dotColor: c.issues > 0 ? STUDIO.tones.danger.dot : STUDIO.textTertiary,
       },
@@ -343,7 +344,7 @@ export function ProfilesScreen(props: {
                 testID="profiles-search-input"
                 value={query()}
                 onChange={(v) => query.set(v)}
-                placeholder="Search profiles or hosts…"
+                placeholder="Search accounts or routes…"
                 fontSize={12.5}
                 minHeight={32}
                 style={{ paddingVertical: 6 }}
@@ -351,7 +352,7 @@ export function ProfilesScreen(props: {
             </View>
             <ActionButton
               testID="profiles-bulk-btn"
-              label="Bulk Add"
+              label="Batch Import"
               icon="layers"
               size="sm"
               variant="secondary"
@@ -359,7 +360,7 @@ export function ProfilesScreen(props: {
             />
             <ActionButton
               testID="profiles-add-btn"
-              label="Add Profile"
+              label="Add Account"
               icon="plus"
               size="sm"
               variant="primary"
@@ -374,16 +375,16 @@ export function ProfilesScreen(props: {
           else={
             <EmptyState
               icon="profiles"
-              title={counts().all === 0 ? "No profiles yet" : "No matching profiles"}
+              title={counts().all === 0 ? "No accounts connected" : "No matching accounts"}
               description={
                 counts().all === 0
-                  ? "Create a profile to run an isolated browser instance with its own proxy route and Google Flow session."
+                  ? "Connect an account to unlock your credit pool, isolated generation slots, and optional network routing."
                   : "Try clearing your search or switching the active filter."
               }
               action={
                 counts().all === 0 ? (
                   <ActionButton
-                    label="Create First Profile"
+                    label="Connect First Account"
                     icon="plus"
                     variant="primary"
                     size="sm"
@@ -458,7 +459,7 @@ export function ProfilesScreen(props: {
                             numberOfLines: 1,
                           }}
                         >
-                          {p().note || "Isolated browser worker"}
+                          {p().note || "Creative quota account"}
                         </Text>
                       </View>
                       <View style={{ alignItems: "flex-end", gap: 4, flexShrink: 0 }}>
@@ -628,7 +629,7 @@ export function ProfilesScreen(props: {
                           else={
                             <>
                               <ActionButton
-                                label="Sign In with Chrome"
+                                label="Sign In"
                                 icon="user"
                                 size="sm"
                                 variant="primary"
@@ -636,7 +637,7 @@ export function ProfilesScreen(props: {
                                 onPress={() => void props.bridge.startChrome(p().id, "plain")}
                               />
                               <ActionButton
-                                label="Open Embedded"
+                                label="Warm Engine"
                                 icon="play"
                                 size="sm"
                                 variant="ghost"
@@ -647,7 +648,7 @@ export function ProfilesScreen(props: {
                           }
                         >
                           <ActionButton
-                            label="Launch Browser"
+                            label="Warm Engine"
                             icon="play"
                             size="sm"
                             variant="secondary"
@@ -667,10 +668,10 @@ export function ProfilesScreen(props: {
 
                       <If when={isRunning()}>
                         <ActionButton
-                          label="Open Viewer"
+                          label="Inspect Session"
                           icon="browsers"
                           size="sm"
-                          variant="primary"
+                          variant="secondary"
                           onPress={() => props.onInspectBrowser(p())}
                         />
                         <If
@@ -679,7 +680,7 @@ export function ProfilesScreen(props: {
                             <ActionButton
                               label="Take Over"
                               size="sm"
-                              variant="secondary"
+                              variant="ghost"
                               loading={props.bridge.busy() === `takeover:${p().id}`}
                               onPress={() => {
                                 void props.bridge.takeOverBrowser(p().id);
@@ -689,9 +690,9 @@ export function ProfilesScreen(props: {
                           }
                         >
                           <ActionButton
-                            label="Hand Back"
+                            label="Resume Auto"
                             size="sm"
-                            variant="secondary"
+                            variant="primary"
                             loading={props.bridge.busy() === `handback:${p().id}`}
                             onPress={() => void props.bridge.handBackBrowser(p().id)}
                           />
@@ -791,12 +792,12 @@ export function ProfilesScreen(props: {
         </If>
       </Scroll>
 
-      {/* Add / Edit Profile Modal */}
+      {/* Add / Edit Account Modal */}
       <ModalDialog
         testID="profile-modal"
         open={modalOpen()}
-        title={editingId() ? "Edit Profile" : "Add Profile"}
-        subtitle="Each profile gets an isolated user-data directory, cookies, and optional proxy."
+        title={editingId() ? "Edit Account" : "Add Account"}
+        subtitle="Each account maintains its own isolated quota pool, encrypted credentials, and optional network route."
         onClose={() => modalOpen.set(false)}
         width={540}
         footer={

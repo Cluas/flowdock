@@ -726,6 +726,32 @@ impl DriverHooks for ServiceDriverHooks {
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| format!("output-{index}.{}", result.ext));
 
+        let follow_ups = Some(flowdock_domain::FollowUps {
+            extend: result.kind == FlowKind::Video,
+            edit: true,
+            upscale: if result.kind == FlowKind::Video {
+                Some(if self.spec.model.starts_with("omni") {
+                    flowdock_domain::UpscaleTarget::P720
+                } else {
+                    flowdock_domain::UpscaleTarget::P1080
+                })
+            } else {
+                None
+            },
+        });
+        let project_id = self
+            .store
+            .get_job(&self.job_id)
+            .ok()
+            .flatten()
+            .and_then(|j| j.flow_refs.map(|r| r.project_id));
+
+        let has_alpha = if result.kind == flowdock_domain::FlowKind::Image {
+            flowdock_media::image_has_transparent_pixels(&path)
+        } else {
+            false
+        };
+
         let rec = OutputRecord {
             id: out_id,
             job_id: self.job_id.clone(),
@@ -738,7 +764,7 @@ impl DriverHooks for ServiceDriverHooks {
             mime: result.mime.to_string(),
             media_id: media_id.to_string(),
             created_at: now,
-            project_id: None,
+            project_id,
             width,
             height,
             duration_ms,
@@ -750,7 +776,8 @@ impl DriverHooks for ServiceDriverHooks {
             has_original,
             original_path,
             in_flow: true,
-            follow_ups: None,
+            follow_ups,
+            has_alpha,
         };
         let _ = self.store.insert_output(&rec);
         let _ = self.events.send(ServiceEvent::SnapshotChanged);

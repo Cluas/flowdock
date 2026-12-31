@@ -28,17 +28,21 @@ pub static IDEMPOTENCY_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[\x21-\x7e]{1,200}$").unwrap());
 
 pub const MCP_TOOL_NAMES: &[(&str, &str)] = &[
-    ("flow_status", "Ready, held, and running profiles, queue depth, and remaining credits. 0 credits."),
-    ("flow_models", "Supported Flow models, modes, options, and observed credit prices. 0 credits."),
+    ("flow_status", "Ready, held, and running profiles, queue depth, remaining credits, and actionRequired alerts. 0 credits."),
+    ("flow_models", "Supported Flow models, 15 image aspect ratios, NB3 thinking/resolution options, and credit pricing. 0 credits."),
     ("flow_upload_reference", "Stage a local image (<= 20 MB) or video (<= 1 GB) from path or base64. 0 credits."),
-    ("flow_generate", "Create images or videos on Flow. Uses real credits; requires request_id."),
-    ("flow_get_job", "Get status and outputs of a job owned by this key. 0 credits."),
-    ("flow_wait_job", "Long-poll up to 50s for job completion. 0 credits."),
+    ("flow_generate", "Create images (including NB3 1k/2k, thinkingLevel, transparentBg, 15 ratios) or videos on Flow. Requires request_id."),
+    ("flow_get_job", "Get status, stage, actionRequired, and outputs of a job owned by this key. 0 credits."),
+    ("flow_wait_job", "Long-poll up to 50s for job completion. Streams MCP notifications/progress over SSE when _meta.progressToken and Accept: text/event-stream are provided. 0 credits."),
+    ("flow_poll_events", "Long-poll structured workspace events (job_stage, job_done, job_failed, needs_human) since cursor. Works with any MCP client. 0 credits."),
     ("flow_list_jobs", "List jobs owned by this key, newest first. 0 credits."),
     ("flow_cancel_job", "Cancel a queued or running job; spent Flow credits are not refunded."),
+    ("flow_edit_image", "Edit a finished Flow image with prompt, model, 15 aspect ratios, NB3 1k/2k, thinkingLevel, or transparentBg; requires request_id. 0 credits."),
+    ("flow_detect_objects", "Run Flow Ultra object segmentation on a finished image output and return labeled permille boxes. 0 credits."),
+    ("flow_layer_edit", "Run a Nano Banana 3 layer/spatial operation (edit, remove_background, extract_layer, recolor, remove_object, transform) on a detected object; requires request_id. 0 credits."),
     ("flow_extend_video", "Extend a Veo or Omni 1.2 video by 4s with Omni 1.2 Flash; requires request_id."),
     ("flow_edit_video", "Edit a finished Flow video with a prompt; requires request_id."),
-    ("flow_upscale", "Create a 1080p Veo or 720p Omni 360p copy; requires request_id."),
+    ("flow_upscale", "Upscale a video (1080p Veo / 720p Omni) or image (target: 2k | 4k | 8k); requires request_id."),
     ("flow_list_characters", "List shared local characters and voices. 0 credits."),
     ("flow_create_character", "Create a shared character from an uploaded portrait and voice. 0 credits."),
     ("flow_list_voices", "List Flow's 30 preset voices with descriptions. 0 credits."),
@@ -136,6 +140,10 @@ pub struct ApiView {
     pub grants: Vec<OAuthGrantView>,
 }
 
+fn default_language() -> String {
+    "en".to_string()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settings {
@@ -164,6 +172,8 @@ pub struct Settings {
     pub remote_port: u16,
     #[serde(default)]
     pub browser_engine: BrowserEngine,
+    #[serde(default = "default_language")]
+    pub language: String,
 }
 
 impl Default for Settings {
@@ -193,6 +203,7 @@ impl Default for Settings {
             remote_hostname: None,
             remote_port: REMOTE_PORT_DEFAULT,
             browser_engine: BrowserEngine::Auto,
+            language: default_language(),
         }
     }
 }

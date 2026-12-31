@@ -3,13 +3,15 @@ use crate::StudioService;
 use async_trait::async_trait;
 use flowdock_api::ops::{
     ApiKeyRecord, ApiOps, AuditEntry, Caller, CharacterCreateInput, CharacterUpdateInput,
-    CreatedResult, FollowUpAction, JobCreateInput, OAuthClientRecord, OAuthGrantRecord,
-    OutputFileInfo, WaitJobResult, WaitResultKind,
+    CreatedResult, FollowUpAction, ImageEditInput, JobCreateInput, LayerEditInput,
+    OAuthClientRecord, OAuthGrantRecord, OutputFileInfo, WaitJobResult, WaitResultKind,
+    WorkspaceEvent,
 };
 use flowdock_api::ApiProblem;
 use flowdock_domain::{
     character_hash, estimate_credits, validate_spec, Character, ChromeState, FlowDockError,
-    JobMode, JobOrigin, JobSpec, JobStatus, MODELS, VOICES,
+    FlowKind, ImageUpscaleTarget, JobMode, JobOrigin, JobSpec, JobStatus, API_WAIT_MAX_SEC,
+    IMAGE_ASPECTS, MODELS, VOICES,
 };
 use flowdock_media::probe::probe_video;
 use flowdock_store::{ApiAuditRecord, NewJob};
@@ -103,6 +105,19 @@ impl ApiOps for StudioService {
             .iter()
             .filter(|j| j.status == JobStatus::Running)
             .count();
+        let action_required: Vec<Value> = snap
+            .queue
+            .holds
+            .iter()
+            .map(|(pid, reason)| {
+                json!({
+                    "kind": "verify_session",
+                    "profileId": pid,
+                    "reason": reason,
+                    "hint": "Open FlowDock Engine Diagnostics to inspect/verify session, then resume."
+                })
+            })
+            .collect();
         Ok(json!({
             "version": snap.env.version,
             "platform": snap.env.platform,
@@ -118,11 +133,22 @@ impl ApiOps for StudioService {
                 "running": active,
             },
             "credits": total_credits,
+            "eventCursor": self.event_seq.load(std::sync::atomic::Ordering::Relaxed),
+            "actionRequired": action_required,
         }))
     }
 
     async fn models(&self) -> Result<Value, ApiProblem> {
-        Ok(json!({ "models": MODELS }))
+        Ok(json!({
+            "models": MODELS,
+            "imageAspects": IMAGE_ASPECTS,
+            "nb3": {
+                "resolutions": ["1k", "2k"],
+                "upscaleTargets": ["2k", "4k", "8k"],
+                "thinkingLevels": ["low", "medium", "high", "extra_thorough"],
+                "layerActions": ["edit", "remove_background", "extract_layer", "recolor", "remove_object", "transform"]
+            }
+        }))
     }
 
     async fn voices(&self) -> Result<Value, ApiProblem> {
@@ -303,12 +329,6 @@ impl ApiOps for StudioService {
         input: JobCreateInput,
         idempotency_key: &str,
     ) -> Result<CreatedResult<Value>, ApiProblem> {
-        if matches!(input.mode, JobMode::VideoExtend | JobMode::VideoEdit) {
-            return Err(ApiProblem::invalid(
-                "Video extend/edit is not yet supported in this build",
-                BTreeMap::new(),
-            ));
-        }
         let req_hash = canonical_json_hash(&serde_json::to_value(&input).unwrap());
 
         for tok in input
@@ -342,6 +362,10 @@ impl ApiOps for StudioService {
             source: None,
             upscale_to: None,
             edit_video: input.edit_video,
+            thinking_level: input.thinking_level,
+            image_upscale_to: None,
+            transparent_bg: input.transparent_bg,
+            segment_edit: None,
         })
         .map_err(|errs| ApiProblem::invalid("Invalid job parameters", errs))?;
 
@@ -714,6 +738,262 @@ impl ApiOps for StudioService {
             value: serde_json::to_value(job).unwrap(),
             created: true,
         })
+    }
+
+    async fn upscale_with_target(
+        &self,
+        caller: &Caller,
+        output_id: &str,
+        target: Option<ImageUpscaleTarget>,
+        idempotency_key: &str,
+    ) -> Result<CreatedResult<Value>, ApiProblem> {
+        let out = self
+            .store
+            .get_output(output_id)
+            .map_err(map_err)?
+            .ok_or_else(|| ApiProblem::not_found("Output not found"))?;
+        if out.kind == FlowKind::Image {
+            let parent_job = self
+                .store
+                .get_job(&out.job_id)
+                .map_err(map_err)?
+                .ok_or_else(|| ApiProblem::not_found("Parent job not found"))?;
+            if parent_job.owner != caller.owner {
+                return Err(ApiProblem::not_found("Output not found"));
+            }
+            let t = target.unwrap_or(ImageUpscaleTarget::K2);
+            let job = self
+                .upscale_image_output(&out.job_id, out.index, t, caller.owner.clone())
+                .map_err(map_err)?;
+            return Ok(CreatedResult {
+                value: serde_json::to_value(job).unwrap(),
+                created: true,
+            });
+        }
+        self.upscale(caller, output_id, idempotency_key).await
+    }
+
+    async fn edit_image(
+        &self,
+        caller: &Caller,
+        input: ImageEditInput,
+        idempotency_key: &str,
+    ) -> Result<CreatedResult<Value>, ApiProblem> {
+        let out = self
+            .store
+            .get_output(&input.output_id)
+            .map_err(map_err)?
+            .ok_or_else(|| ApiProblem::not_found("Output not found"))?;
+        let parent_job = self
+            .store
+            .get_job(&out.job_id)
+            .map_err(map_err)?
+            .ok_or_else(|| ApiProblem::not_found("Parent job not found"))?;
+        if parent_job.owner != caller.owner {
+            return Err(ApiProblem::not_found("Output not found"));
+        }
+        let job = self
+            .follow_up_output_with_nb3_options(
+                &out.job_id,
+                out.index,
+                flowdock_domain::FollowUpKind::Edit,
+                &input.prompt,
+                input.model,
+                None,
+                input.aspect,
+                input.resolution,
+                input.thinking_level,
+                input.transparent_bg,
+                caller.owner.clone(),
+                Some(idempotency_key.to_string()),
+                Some(caller.key_id.clone()),
+            )
+            .map_err(map_err)?;
+        Ok(CreatedResult {
+            value: serde_json::to_value(job).unwrap(),
+            created: true,
+        })
+    }
+
+    async fn detect_objects(
+        &self,
+        caller: &Caller,
+        output_id: &str,
+    ) -> Result<Value, ApiProblem> {
+        let out = self
+            .store
+            .get_output(output_id)
+            .map_err(map_err)?
+            .ok_or_else(|| ApiProblem::not_found("Output not found"))?;
+        let parent_job = self
+            .store
+            .get_job(&out.job_id)
+            .map_err(map_err)?
+            .ok_or_else(|| ApiProblem::not_found("Parent job not found"))?;
+        if parent_job.owner != caller.owner {
+            return Err(ApiProblem::not_found("Output not found"));
+        }
+        if let Ok(Some(cached)) = self.store.get_output_segments(output_id)
+            && !cached.is_empty()
+        {
+            return Ok(json!({
+                "outputId": output_id,
+                "objects": cached,
+                "cached": true,
+            }));
+        }
+        let segs = self
+            .inspect_image_segments(output_id)
+            .await
+            .map_err(map_err)?;
+        Ok(json!({
+            "outputId": output_id,
+            "objects": segs,
+            "cached": false,
+        }))
+    }
+
+    async fn layer_edit(
+        &self,
+        caller: &Caller,
+        input: LayerEditInput,
+        _idempotency_key: &str,
+    ) -> Result<CreatedResult<Value>, ApiProblem> {
+        let out = self
+            .store
+            .get_output(&input.output_id)
+            .map_err(map_err)?
+            .ok_or_else(|| ApiProblem::not_found("Output not found"))?;
+        let parent_job = self
+            .store
+            .get_job(&out.job_id)
+            .map_err(map_err)?
+            .ok_or_else(|| ApiProblem::not_found("Parent job not found"))?;
+        if parent_job.owner != caller.owner {
+            return Err(ApiProblem::not_found("Output not found"));
+        }
+        let job = self
+            .segment_edit_output(
+                &out.job_id,
+                out.index,
+                &input.prompt,
+                input.segment_edit,
+                input.model,
+                input.resolution,
+                input.thinking_level,
+                caller.owner.clone(),
+            )
+            .map_err(map_err)?;
+        Ok(CreatedResult {
+            value: serde_json::to_value(job).unwrap(),
+            created: true,
+        })
+    }
+
+    fn subscribe_events(&self) -> Option<tokio::sync::broadcast::Receiver<WorkspaceEvent>> {
+        Some(self.api_events.subscribe())
+    }
+
+    async fn poll_events(
+        &self,
+        caller: &Caller,
+        cursor: u64,
+        timeout_sec: u64,
+    ) -> Result<Value, ApiProblem> {
+        self.emit_workspace_deltas();
+        let filter_ev = |ev: &WorkspaceEvent| -> bool {
+            ev.seq > cursor
+                && (ev.owner.is_none() || ev.owner.as_deref() == Some(caller.owner.as_str()))
+        };
+        let collect_now = || -> (u64, Vec<WorkspaceEvent>) {
+            let log = self.event_log.lock().unwrap();
+            let evs: Vec<WorkspaceEvent> = log.iter().filter(|e| filter_ev(e)).cloned().collect();
+            let next_cursor = evs
+                .last()
+                .map(|e| e.seq)
+                .unwrap_or_else(|| self.event_seq.load(std::sync::atomic::Ordering::Relaxed).max(cursor));
+            (next_cursor, evs)
+        };
+
+        let (next_cursor, evs) = collect_now();
+        if !evs.is_empty() || timeout_sec == 0 {
+            return Ok(json!({ "cursor": next_cursor, "events": evs }));
+        }
+
+        let mut rx = self.api_events.subscribe();
+        let deadline = tokio::time::Instant::now()
+            + std::time::Duration::from_secs(timeout_sec.min(API_WAIT_MAX_SEC));
+        loop {
+            let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if rem.is_zero() {
+                let (nc, evs) = collect_now();
+                return Ok(json!({ "cursor": nc, "events": evs }));
+            }
+            match tokio::time::timeout(rem, rx.recv()).await {
+                Ok(Ok(ev)) if filter_ev(&ev) => {
+                    let (nc, evs) = collect_now();
+                    return Ok(json!({ "cursor": nc.max(ev.seq), "events": if evs.is_empty() { vec![ev] } else { evs } }));
+                }
+                Ok(Ok(_)) | Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => continue,
+                _ => {
+                    let (nc, evs) = collect_now();
+                    return Ok(json!({ "cursor": nc, "events": evs }));
+                }
+            }
+        }
+    }
+
+    async fn read_resource(
+        &self,
+        caller: &Caller,
+        uri: &str,
+    ) -> Result<Option<Value>, ApiProblem> {
+        if uri == "flowdock://queue" {
+            let snap = self.snapshot();
+            let own_jobs: Vec<_> = snap
+                .jobs
+                .into_iter()
+                .filter(|j| {
+                    self.store
+                        .get_job(&j.id)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|r| r.owner == caller.owner)
+                })
+                .take(50)
+                .collect();
+            return Ok(Some(json!({
+                "paused": snap.queue.paused,
+                "active": snap.queue.active,
+                "holds": snap.queue.holds,
+                "jobs": own_jobs,
+                "eventCursor": self.event_seq.load(std::sync::atomic::Ordering::Relaxed),
+            })));
+        }
+        if uri == "flowdock://accounts" {
+            let snap = self.snapshot();
+            let accounts: Vec<Value> = snap
+                .profiles
+                .into_iter()
+                .map(|p| {
+                    json!({
+                        "id": p.id,
+                        "name": p.name,
+                        "sessionState": p.session.state,
+                        "chromeState": p.chrome.state,
+                        "controlMode": p.chrome.control_mode,
+                        "credits": p.flow.credits,
+                        "held": snap.queue.holds.get(&p.id),
+                    })
+                })
+                .collect();
+            return Ok(Some(json!({ "accounts": accounts })));
+        }
+        if let Some(job_id) = uri.strip_prefix("flowdock://jobs/") {
+            let job = self.get_job(caller, job_id).await?;
+            return Ok(Some(job));
+        }
+        Ok(None)
     }
 
     async fn output_file(

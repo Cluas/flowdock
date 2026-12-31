@@ -549,6 +549,50 @@ impl TabControl {
         Ok(())
     }
 
+    pub async fn drag(
+        &self,
+        from_x: f64,
+        from_y: f64,
+        to_x: f64,
+        to_y: f64,
+        steps: usize,
+    ) -> Result<(), FlowDockError> {
+        self.ensure_alive()?;
+        let steps = steps.max(4);
+        self.move_mouse(from_x, from_y).await?;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        self.ch
+            .send(
+                "Input.dispatchMouseEvent",
+                json!({ "type": "mousePressed", "x": from_x, "y": from_y, "button": "left", "buttons": 1, "clickCount": 1 }),
+                None,
+            )
+            .await?;
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        for i in 1..=steps {
+            let t = i as f64 / steps as f64;
+            let x = from_x + (to_x - from_x) * t;
+            let y = from_y + (to_y - from_y) * t;
+            self.ch
+                .send(
+                    "Input.dispatchMouseEvent",
+                    json!({ "type": "mouseMoved", "x": x, "y": y, "button": "left", "buttons": 1 }),
+                    None,
+                )
+                .await?;
+            tokio::time::sleep(Duration::from_millis(24)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        self.ch
+            .send(
+                "Input.dispatchMouseEvent",
+                json!({ "type": "mouseReleased", "x": to_x, "y": to_y, "button": "left", "buttons": 0, "clickCount": 1 }),
+                None,
+            )
+            .await?;
+        Ok(())
+    }
+
     pub async fn key(&self, name: &str, mods: u8) -> Result<(), FlowDockError> {
         self.ensure_alive()?;
         let (key, code, vk, typed): (&str, &str, i32, Option<&str>) = match name {

@@ -61,8 +61,13 @@ pub fn is_allowed_media_url(raw: &str) -> bool {
         return false;
     };
     let h = host.to_ascii_lowercase();
+    let is_lh_google = h
+        .strip_prefix("lh")
+        .and_then(|rest| rest.strip_suffix(".google.com"))
+        .is_some_and(|digits| !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()));
     h == "flow-content.google"
         || h.ends_with(".googleusercontent.com")
+        || is_lh_google
         || h == "storage.googleapis.com"
         || (h == "flow.google.com" && u.path().starts_with("/asb/"))
 }

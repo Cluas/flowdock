@@ -7,6 +7,7 @@ import {
   type FlowDockBridge,
   type VoiceChoice,
 } from "../bridge";
+import { t } from "../i18n";
 import { Icon } from "./icons";
 import {
   ActionButton,
@@ -33,7 +34,7 @@ const VOICE_FILTER_OPTIONS: readonly ChipOption<VoiceFilter>[] = [
 ];
 
 function voiceSummary(v: VoiceChoice): string {
-  if (v.kind === "auto") return "Auto voice";
+  if (v.kind === "auto") return t("characters.autoVoice");
   if (v.kind === "preset") return `Voice · ${v.preset}`;
   return `Custom · ${v.base}`;
 }
@@ -251,11 +252,11 @@ export function CharactersScreen(props: { bridge: FlowDockBridge }) {
           }}
         >
           <Text style={{ fontSize: 12.5, color: STUDIO.textSecondary, flex: 1 }}>
-            Build a shared cast with portrait references & 30 Google Flow voice presets, then sync across profiles.
+            {t("characters.subtitle")}
           </Text>
           <ActionButton
             testID="characters-add-btn"
-            label="New Character"
+            label={t("characters.new")}
             icon="plus"
             size="sm"
             variant={hasCharacters() ? "primary" : "secondary"}
@@ -269,11 +270,11 @@ export function CharactersScreen(props: { bridge: FlowDockBridge }) {
           else={
             <EmptyState
               icon="characters"
-              title="No shared characters yet"
-              description="Create reusable characters with portrait references and Flow voice presets, then mention them in Studio prompts with @Name."
+              title={t("characters.emptyTitle")}
+              description={t("characters.emptyDesc")}
               action={
                 <ActionButton
-                  label="Create Character"
+                  label={t("characters.create")}
                   icon="plus"
                   size="sm"
                   variant="primary"
@@ -574,7 +575,7 @@ export function CharactersScreen(props: { bridge: FlowDockBridge }) {
         testID="character-modal"
         open={modalOpen()}
         title={editingId() ? "Edit Character" : "New Character"}
-        subtitle="Configure identity, staged portrait reference, and one of Google Flow's 30 preset voices."
+        subtitle="Configure identity, staged portrait reference, and one of FlowDock's 30 preset voices."
         onClose={() => modalOpen.set(false)}
         width={620}
         footer={

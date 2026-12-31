@@ -6,6 +6,7 @@ import {
   type WindowRef,
 } from "nsh/desktop";
 import { FlowDockBridge, type Profile } from "./src/bridge";
+import { localeSignal, normalizeLocale, t } from "./src/i18n";
 import { BrowsersScreen } from "./src/ui/BrowsersScreen";
 import { CharactersScreen } from "./src/ui/CharactersScreen";
 import { CommandPalette } from "./src/ui/CommandPalette";
@@ -28,12 +29,21 @@ function App() {
   const bridge = new FlowDockBridge();
   cleanup(() => bridge.dispose());
 
+  // Keep reactive i18n locale synced with persisted settings
+  localeSignal.set(normalizeLocale(bridge.snapshot().settings.language));
+  effect(() => {
+    const lang = normalizeLocale(bridge.snapshot().settings.language);
+    if (localeSignal() !== lang) {
+      localeSignal.set(lang);
+    }
+  });
+
   let win: WindowRef | null = null;
   if (desktopAvailable) {
     try {
       win = currentWindow();
       win.set({
-        title: "FlowDock — Google Flow Studio",
+        title: "FlowDock — AI Visual Studio",
         minSize: { width: 1020, height: 660 },
         titleBar: { style: "hidden", height: 46 },
       });
@@ -44,6 +54,8 @@ function App() {
 
   const screen = signal<ScreenId>("studio");
   const inspectedProfileId = signal<string | null>(null);
+  const inspectedOutputId = signal<string | null>(null);
+  const openEditOnInspect = signal<boolean>(false);
   const paletteOpen = signal(false);
   const studioDraft = signal<StudioDraft | null>(null);
 
@@ -62,6 +74,12 @@ function App() {
   const openBrowserById = (profileId: string) => {
     inspectedProfileId.set(profileId);
     screen.set("browsers");
+  };
+
+  const openOutputInspector = (outputId: string, startEdit = false) => {
+    inspectedOutputId.set(outputId);
+    openEditOnInspect.set(startEdit);
+    screen.set("library");
   };
 
   const reuseInStudio = (draft: Omit<StudioDraft, "id">) => {
@@ -89,9 +107,9 @@ function App() {
       "mod+2": () => navigate("queue"),
       "mod+3": () => navigate("library"),
       "mod+4": () => navigate("profiles"),
-      "mod+5": () => navigate("browsers"),
-      "mod+6": () => navigate("characters"),
-      "mod+7": () => navigate("settings"),
+      "mod+5": () => navigate("characters"),
+      "mod+6": () => navigate("settings"),
+      "mod+7": () => navigate("browsers"),
       "mod+r": () => {
         void bridge.refresh();
       },
@@ -107,6 +125,8 @@ function App() {
     effect(() => {
       const current = screen();
       const paused = bridge.snapshot().queue.paused;
+      const _loc = localeSignal();
+      void _loc;
       try {
         Menu.setApplicationMenu([
           {
@@ -115,7 +135,7 @@ function App() {
               { role: "about" },
               { type: "separator" },
               {
-                label: "Settings…",
+                label: t("menu.settingsEllipsis"),
                 shortcut: "mod+,",
                 onSelect: () => navigate("settings"),
               },
@@ -128,7 +148,7 @@ function App() {
             ],
           },
           {
-            label: "Edit",
+            label: t("menu.edit"),
             submenu: [
               { role: "undo" },
               { role: "redo" },
@@ -140,77 +160,78 @@ function App() {
             ],
           },
           {
-            label: "Navigate",
+            label: t("menu.navigate"),
             submenu: [
               {
-                label: "Command Palette…",
+                label: t("menu.commandPaletteEllipsis"),
                 shortcut: "mod+k",
                 onSelect: () => paletteOpen.update((v) => !v),
               },
               { type: "separator" },
               {
-                label: "Studio",
+                label: t("nav.studio"),
                 shortcut: "mod+1",
                 checked: current === "studio",
                 onSelect: () => navigate("studio"),
               },
               {
-                label: "Queue",
+                label: t("nav.queue"),
                 shortcut: "mod+2",
                 checked: current === "queue",
                 onSelect: () => navigate("queue"),
               },
               {
-                label: "Library",
+                label: t("nav.library"),
                 shortcut: "mod+3",
                 checked: current === "library",
                 onSelect: () => navigate("library"),
               },
               {
-                label: "Profiles",
+                label: t("nav.profilesFull"),
                 shortcut: "mod+4",
                 checked: current === "profiles",
                 onSelect: () => navigate("profiles"),
               },
               {
-                label: "Browsers",
+                label: t("nav.characters"),
                 shortcut: "mod+5",
-                checked: current === "browsers",
-                onSelect: () => navigate("browsers"),
-              },
-              {
-                label: "Characters",
-                shortcut: "mod+6",
                 checked: current === "characters",
                 onSelect: () => navigate("characters"),
               },
               {
-                label: "Settings",
-                shortcut: "mod+7",
+                label: t("nav.settings"),
+                shortcut: "mod+6",
                 checked: current === "settings",
                 onSelect: () => navigate("settings"),
+              },
+              { type: "separator" },
+              {
+                label: t("nav.browsers"),
+                shortcut: "mod+7",
+                checked: current === "browsers",
+                onSelect: () => navigate("browsers"),
               },
             ],
           },
           {
-            label: "Workspace",
+            label: t("menu.workspace"),
             submenu: [
               {
-                label: "Refresh Snapshot",
+                label: t("menu.refreshSnapshot"),
                 shortcut: "mod+r",
                 onSelect: () => {
                   void bridge.refresh();
                 },
               },
               {
-                label: paused ? "Resume Generation Queue" : "Pause Generation Queue",
+                label: paused ? t("menu.resumeQueue") : t("menu.pauseQueue"),
                 onSelect: () => {
                   void bridge.setQueuePaused(!paused);
                 },
               },
               { type: "separator" },
               {
-                label: "Open Library in Finder",
+                label: t("menu.openLibraryFinder"),
                 onSelect: () => {
                   void bridge.openInFinder(bridge.snapshot().env.libraryDir);
                 },
@@ -218,7 +239,7 @@ function App() {
             ],
           },
           {
-            label: "Window",
+            label: t("menu.window"),
             submenu: [
               { role: "minimize" },
               { role: "zoom" },
@@ -248,12 +269,12 @@ function App() {
           }}
         >
           <Text style={{ fontSize: 18, fontWeight: "700", color: STUDIO.textPrimary }}>
-            FlowDock encountered a UI error
+            {t("app.uiError")}
           </Text>
           <Text style={{ fontSize: 13, color: STUDIO.textSecondary }}>
             {err instanceof Error ? err.message : String(err)}
           </Text>
-          <ActionButton label="Reload View" variant="primary" onPress={reset} />
+          <ActionButton label={t("app.reloadView")} variant="primary" onPress={reset} />
         </View>
       )}
     >
@@ -290,7 +311,12 @@ function App() {
 
           <View style={{ flex: 1, minHeight: 0, backgroundColor: STUDIO.bg }}>
             <If when={screen() === "studio"}>
-              <StudioScreen bridge={bridge} onNavigate={navigate} draft={studioDraft} />
+              <StudioScreen
+                bridge={bridge}
+                onNavigate={navigate}
+                draft={studioDraft}
+                onInspectOutput={openOutputInspector}
+              />
             </If>
             <If when={screen() === "queue"}>
               <QueueScreen
@@ -300,7 +326,16 @@ function App() {
               />
             </If>
             <If when={screen() === "library"}>
-              <LibraryScreen bridge={bridge} onReuseInStudio={reuseInStudio} />
+              <LibraryScreen
+                bridge={bridge}
+                onReuseInStudio={reuseInStudio}
+                initialOutputId={inspectedOutputId}
+                initialEditOpen={openEditOnInspect}
+                onConsumeInitialInspect={() => {
+                  inspectedOutputId.set(null);
+                  openEditOnInspect.set(false);
+                }}
+              />
             </If>
             <If when={screen() === "profiles"}>
               <ProfilesScreen bridge={bridge} onInspectBrowser={openBrowser} />

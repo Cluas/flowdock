@@ -1,6 +1,7 @@
 import { computed, Image, Scroll, signal, Text, Video, View } from "nsh";
 import { Button, Progress } from "nsh/base";
 import { MODELS, type FlowDockBridge, type Job } from "../bridge";
+import { t } from "../i18n";
 import { Icon } from "./icons";
 import {
   ActionButton,
@@ -44,15 +45,15 @@ function statusTone(status: Job["status"]): PillTone {
 function statusLabel(status: Job["status"]): string {
   switch (status) {
     case "running":
-      return "Running";
+      return t("queue.running");
     case "queued":
-      return "Queued";
+      return t("queue.queued");
     case "done":
-      return "Completed";
+      return t("queue.completed");
     case "failed":
-      return "Failed";
+      return t("queue.failed");
     case "cancelled":
-      return "Cancelled";
+      return t("queue.cancelled");
   }
 }
 
@@ -81,28 +82,28 @@ export function QueueScreen(props: {
   const filterOptions = computed<ChipOption<QueueFilter>[]>(() => {
     const s = stats();
     return [
-      { value: "all", label: "All", badge: String(s.all) },
+      { value: "all", label: t("common.all"), badge: String(s.all) },
       {
         value: "running",
-        label: "Running",
+        label: t("queue.running"),
         dotColor: STUDIO.tones.accent.dot,
         badge: String(s.running),
       },
       {
         value: "queued",
-        label: "Queued",
+        label: t("queue.queued"),
         dotColor: STUDIO.tones.warn.dot,
         badge: String(s.queued),
       },
       {
         value: "problem",
-        label: "Attention",
+        label: t("queue.attention"),
         dotColor: STUDIO.tones.danger.dot,
         badge: String(s.problem),
       },
       {
         value: "done",
-        label: "Completed",
+        label: t("queue.completed"),
         dotColor: STUDIO.tones.success.dot,
         badge: String(s.done),
       },
@@ -210,7 +211,7 @@ export function QueueScreen(props: {
             <If when={filter() === "problem" && problemIds().length > 0}>
               <ActionButton
                 icon="trash"
-                label="Clear Failed"
+                label={t("queue.clearFailed")}
                 size="sm"
                 variant="ghost"
                 loading={props.bridge.busy() === "jobs:remove"}
@@ -221,7 +222,7 @@ export function QueueScreen(props: {
               <ActionButton
                 testID="queue-clear-finished-btn"
                 icon="trash"
-                label={`Clear Completed (${completedIds().length})`}
+                label={t("queue.clearCompleted", { n: completedIds().length })}
                 size="sm"
                 variant="ghost"
                 loading={props.bridge.busy() === "jobs:remove"}
@@ -231,7 +232,7 @@ export function QueueScreen(props: {
             <ActionButton
               testID="queue-pause-btn"
               icon={props.bridge.snapshot().queue.paused ? "play" : "pause"}
-              label={props.bridge.snapshot().queue.paused ? "Resume Queue" : "Pause Queue"}
+              label={props.bridge.snapshot().queue.paused ? t("queue.resumeQueue") : t("queue.pauseQueue")}
               size="sm"
               variant={props.bridge.snapshot().queue.paused ? "primary" : "secondary"}
               loading={props.bridge.busy() === "queue:pause"}
@@ -274,16 +275,16 @@ export function QueueScreen(props: {
               </View>
               <View style={{ flex: 1, gap: 2 }}>
                 <Text style={{ fontSize: 13, fontWeight: "600", color: STUDIO.tones.warn.fg }}>
-                  Queue is paused
+                  {t("queue.pausedTitle")}
                 </Text>
                 <Text style={{ fontSize: 12, color: STUDIO.textSecondary, lineHeight: 17 }}>
-                  Running jobs will finish, and queued jobs will remain held until resumed.
+                  {t("queue.pausedDesc")}
                 </Text>
               </View>
             </View>
             <ActionButton
               icon="play"
-              label="Resume"
+              label={t("queue.resume")}
               size="sm"
               variant="primary"
               onPress={() => void togglePause()}
@@ -314,7 +315,7 @@ export function QueueScreen(props: {
                   ...TABULAR_NUMS,
                 }}
               >
-                Profile Holds ({holds().length})
+                {t("queue.profileHolds", { n: holds().length })}
               </Text>
             </View>
             <View style={{ gap: 8 }}>
@@ -348,7 +349,7 @@ export function QueueScreen(props: {
                     <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
                       <ActionButton
                         icon="browsers"
-                        label="Inspect Browser"
+                        label="Verify Session"
                         size="xs"
                         variant="ghost"
                         onPress={() => inspectProfile(h().profileId)}
@@ -619,7 +620,7 @@ export function QueueScreen(props: {
                         <If when={canInspectBrowser()}>
                           <ActionButton
                             icon="browsers"
-                            label="Inspect Browser"
+                            label="Diagnostics"
                             size="xs"
                             variant="ghost"
                             onPress={() => {

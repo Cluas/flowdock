@@ -8,6 +8,7 @@ import { FlowDockEngine } from "flowdock/native";
 export type ChromeState = "stopped" | "starting" | "running" | "stopping" | "error";
 export type ChromeMode = "control" | "plain";
 export type BrowserEngine = "auto" | "cef" | "chrome";
+export type Locale = "en" | "zh-CN" | "zh-TW" | "ja";
 export type ControlMode = "agent_managed" | "human_takeover" | "needs_human";
 export type SessionState = "signed_in" | "signed_out" | "unknown";
 export type ProxyScheme = "http" | "https" | "socks5";
@@ -16,6 +17,9 @@ export type WaitMode = "full" | "light" | "closed";
 export type FlowKind = "image" | "video";
 export type JobMode =
   | "image"
+  | "image_edit"
+  | "image_upscale"
+  | "image_segment"
   | "video_text"
   | "video_frames"
   | "video_ingredients"
@@ -24,7 +28,29 @@ export type JobMode =
   | "video_edit"
   | "character_sync";
 export type UpscaleTarget = "1080p" | "720p";
-export type OutputVariant = "original" | "1080p" | "720p" | "extended" | "edited";
+export type ImageUpscaleTarget = "2k" | "4k" | "8k";
+export type ThinkingLevel = "low" | "medium" | "high" | "extra_thorough";
+export type SegmentAction =
+  | "edit"
+  | "remove_background"
+  | "extract_layer"
+  | "recolor"
+  | "remove_object"
+  | "transform";
+export type OutputVariant =
+  | "original"
+  | "1080p"
+  | "720p"
+  | "2k"
+  | "4k"
+  | "8k"
+  | "extended"
+  | "edited"
+  | "transparent"
+  | "layer"
+  | "removed"
+  | "recolored"
+  | "transformed";
 export type FollowUpKind = "extend" | "edit";
 export type JobStatus = "queued" | "running" | "done" | "failed" | "cancelled";
 export type JobStage =
@@ -166,6 +192,30 @@ export interface UpscaleSource {
   sceneId?: string | null;
 }
 
+export interface ImageSegmentBox {
+  id: string;
+  label: string;
+  xPm: number;
+  yPm: number;
+  wPm: number;
+  hPm: number;
+}
+
+export interface SpatialTransform {
+  dxPm: number;
+  dyPm: number;
+  scalePct: number;
+  rotationDeg: number;
+}
+
+export interface SegmentEditSpec {
+  action: SegmentAction;
+  targetLabel: string;
+  targetBox?: ImageSegmentBox | null;
+  colorHex?: string | null;
+  transform?: SpatialTransform | null;
+}
+
 export interface JobSpec {
   mode: JobMode;
   prompt: string;
@@ -181,6 +231,10 @@ export interface JobSpec {
   source?: UpscaleSource | null;
   upscaleTo?: UpscaleTarget | null;
   editVideo?: string | null;
+  thinkingLevel?: ThinkingLevel | null;
+  imageUpscaleTo?: ImageUpscaleTarget | null;
+  transparentBg?: boolean | null;
+  segmentEdit?: SegmentEditSpec | null;
 }
 
 export interface FollowUps {
@@ -210,6 +264,8 @@ export interface Output {
   followUps?: FollowUps | null;
   inFlow: boolean;
   logo?: OutputLogoInfo | null;
+  hasAlpha?: boolean;
+  segments?: ImageSegmentBox[] | null;
 }
 
 export interface Job {
@@ -256,6 +312,8 @@ export interface BatchJobInput {
   refImages?: string[] | null;
   characters?: string[] | null;
   editVideo?: string | null;
+  thinkingLevel?: ThinkingLevel | null;
+  transparentBg?: boolean | null;
   prompts: string[];
   profileIds: string[];
   distribute: "pool" | "each";
@@ -401,6 +459,7 @@ export interface Settings {
   remoteHostname: string | null;
   remotePort: number;
   browserEngine?: BrowserEngine;
+  language?: Locale;
 }
 
 export interface ChromeEnvInfo {
@@ -511,8 +570,8 @@ export const MODELS: readonly ModelInfo[] = [
     id: "nano-banana-3",
     label: "Nano Banana 3",
     kind: "image",
-    blurb: "Latest image model, 0 credits",
-    resolutions: [],
+    blurb: "1K/2K · Alpha · Layer & Spatial Control · 0 cr",
+    resolutions: ["1k", "2k"],
     durations: [],
     defaultDuration: null,
   },
@@ -582,6 +641,57 @@ export const MODELS: readonly ModelInfo[] = [
 ];
 
 export const IMAGE_ASPECTS = ["16:9", "4:3", "1:1", "3:4", "9:16"] as const;
+export const IMAGE_ASPECTS_EXTRA = [
+  "21:9",
+  "3:2",
+  "5:4",
+  "4:1",
+  "8:1",
+  "4:5",
+  "2:3",
+  "1:4",
+  "1:8",
+] as const;
+export const IMAGE_ASPECTS_ALL = [
+  "original",
+  "8:1",
+  "4:1",
+  "21:9",
+  "16:9",
+  "3:2",
+  "4:3",
+  "5:4",
+  "1:1",
+  "4:5",
+  "3:4",
+  "2:3",
+  "9:16",
+  "1:4",
+  "1:8",
+] as const;
+export const IMAGE_ASPECT_LABELS: Record<string, string> = {
+  original: "Original",
+  "8:1": "8:1 Wide banner",
+  "4:1": "4:1 Panoramic",
+  "21:9": "21:9 Cinematic",
+  "16:9": "16:9 Widescreen",
+  "3:2": "3:2 Photo",
+  "4:3": "4:3 TV",
+  "5:4": "5:4 Print",
+  "1:1": "1:1 Square",
+  "4:5": "4:5 Social",
+  "3:4": "3:4 Portrait",
+  "2:3": "2:3 Poster",
+  "9:16": "9:16 Stories",
+  "1:4": "1:4 Tall banner",
+  "1:8": "1:8 Skyscraper",
+};
+export const THINKING_LEVELS: readonly { id: ThinkingLevel; label: string }[] = [
+  { id: "low", label: "Low" },
+  { id: "medium", label: "Medium" },
+  { id: "high", label: "High" },
+  { id: "extra_thorough", label: "Extra" },
+];
 export const VIDEO_ASPECTS = ["16:9", "9:16"] as const;
 
 export interface VoicePreset {
@@ -624,7 +734,13 @@ export const VOICES: readonly VoicePreset[] = [
 ];
 
 export function kindOfMode(mode: JobMode): FlowKind {
-  return mode === "image" || mode === "character_sync" ? "image" : "video";
+  return mode === "image" ||
+    mode === "image_edit" ||
+    mode === "image_upscale" ||
+    mode === "image_segment" ||
+    mode === "character_sync"
+    ? "image"
+    : "video";
 }
 
 export function estimateJobCredits(spec: {
@@ -900,16 +1016,77 @@ export class FlowDockBridge {
     index: number,
     kind: FollowUpKind,
     prompt: string,
+    opts?: {
+      model?: string;
+      durationSec?: number;
+      aspect?: string;
+      resolution?: string;
+      thinkingLevel?: ThinkingLevel;
+      transparentBg?: boolean;
+    },
   ): Promise<Job> {
     return this.invoke<Job>(
       "followUpOutput",
-      { jobId, index, kind, prompt },
+      {
+        jobId,
+        index,
+        kind,
+        prompt,
+        ...(opts?.model ? { model: opts.model } : {}),
+        ...(opts?.durationSec != null ? { durationSec: opts.durationSec } : {}),
+        ...(opts?.aspect ? { aspect: opts.aspect } : {}),
+        ...(opts?.resolution ? { resolution: opts.resolution } : {}),
+        ...(opts?.thinkingLevel ? { thinkingLevel: opts.thinkingLevel } : {}),
+        ...(opts?.transparentBg != null ? { transparentBg: opts.transparentBg } : {}),
+      },
       `followup:${jobId}:${index}`,
     );
   }
 
   upscaleOutput(jobId: string, index: number): Promise<Job> {
     return this.invoke<Job>("upscaleOutput", { jobId, index }, `upscale:${jobId}:${index}`);
+  }
+
+  upscaleImageOutput(jobId: string, index: number, target: ImageUpscaleTarget): Promise<Job> {
+    return this.invoke<Job>(
+      "upscaleImageOutput",
+      { jobId, index, target },
+      `imgupscale:${jobId}:${index}:${target}`,
+    );
+  }
+
+  segmentEditOutput(
+    jobId: string,
+    index: number,
+    segmentEdit: SegmentEditSpec,
+    opts?: {
+      prompt?: string;
+      model?: string;
+      resolution?: string;
+      thinkingLevel?: ThinkingLevel;
+    },
+  ): Promise<Job> {
+    return this.invoke<Job>(
+      "segmentEditOutput",
+      {
+        jobId,
+        index,
+        prompt: opts?.prompt ?? "",
+        segmentEdit,
+        ...(opts?.model ? { model: opts.model } : {}),
+        ...(opts?.resolution ? { resolution: opts.resolution } : {}),
+        ...(opts?.thinkingLevel ? { thinkingLevel: opts.thinkingLevel } : {}),
+      },
+      `segment:${jobId}:${index}:${segmentEdit.action}`,
+    );
+  }
+
+  inspectImageSegments(outputId: string): Promise<ImageSegmentBox[]> {
+    return this.invoke<ImageSegmentBox[]>(
+      "inspectImageSegments",
+      { outputId },
+      `inspect:${outputId}`,
+    );
   }
 
   extractLastFrame(outputId: string): Promise<AssetRecord> {

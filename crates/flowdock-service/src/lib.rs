@@ -15,10 +15,11 @@ use flowdock_chrome::locate_chrome;
 use flowdock_domain::{
     character_hash, estimate_credits, parse_proxy_line, parse_proxy_list, validate_profile_fields,
     validate_spec, ApiKeyDraft, ApiKeyView, ApiView, Character, CharacterInput, ChromeEnvInfo,
-    ChromeMode, ChromeState, Environment, FlowDockError, FlowKind, FollowUpKind, Job, JobMode, JobOrigin,
-    JobSpec, LiveInput, LogoState, NetworkPrefs, OAuthGrantView, Profile, ProfileInput, ProxyChange,
-    ProxyCheck, RemoteMode, RemoteState, RemoteView, SessionState, Settings, StudioSnapshot,
-    UpscaleTarget,
+    ChromeMode, ChromeState, Environment, FlowDockError, FlowKind, FollowUpKind, ImageSegmentBox,
+    ImageUpscaleTarget, Job, JobMode, JobOrigin, JobSpec, LiveInput, LogoState, NetworkPrefs,
+    OAuthGrantView, Profile, ProfileInput, ProxyChange, ProxyCheck, RemoteMode, RemoteState,
+    RemoteView, SegmentEditSpec, SessionState, Settings, StudioSnapshot, ThinkingLevel,
+    UpscaleSource, UpscaleTarget,
 };
 use flowdock_flow::JobQueue;
 use flowdock_media::frame::{extract_last_frame, FrameFormat};
@@ -29,8 +30,9 @@ use flowdock_store::{
     Store, Vault,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::broadcast;
 use uuid::Uuid;
@@ -64,6 +66,10 @@ pub struct BatchJobInput {
     pub ref_images: Option<Vec<String>>,
     pub characters: Option<Vec<String>>,
     pub edit_video: Option<String>,
+    #[serde(default)]
+    pub thinking_level: Option<ThinkingLevel>,
+    #[serde(default)]
+    pub transparent_bg: Option<bool>,
     pub prompts: Vec<String>,
     pub profile_ids: Vec<String>,
     pub distribute: String,
@@ -80,6 +86,11 @@ pub struct StudioService {
     pub tunnel: Arc<TunnelManager>,
     pub logo_processor: Arc<LogoProcessor>,
     pub events: broadcast::Sender<ServiceEvent>,
+    pub api_events: broadcast::Sender<flowdock_api::ops::WorkspaceEvent>,
+    pub event_seq: AtomicU64,
+    pub event_log: Mutex<VecDeque<flowdock_api::ops::WorkspaceEvent>>,
+    last_job_states: Mutex<HashMap<String, (flowdock_domain::JobStatus, Option<flowdock_domain::JobStage>)>>,
+    last_holds: Mutex<HashMap<String, String>>,
     pub data_dir: PathBuf,
     pub default_library_dir: PathBuf,
     pub version: String,
@@ -103,6 +114,7 @@ impl StudioService {
         let runtimes = Arc::new(Mutex::new(HashMap::new()));
         let cef_host = Arc::new(tokio::sync::Mutex::new(None));
         let (events, _) = broadcast::channel(256);
+        let (api_events, _) = broadcast::channel(256);
 
         let logo_engine = Arc::new(ExternalOrModelLogoEngine::new(
             Some(config.data_dir.join("models")),
@@ -135,6 +147,11 @@ impl StudioService {
             tunnel,
             logo_processor,
             events,
+            api_events,
+            event_seq: AtomicU64::new(0),
+            event_log: Mutex::new(VecDeque::with_capacity(200)),
+            last_job_states: Mutex::new(HashMap::new()),
+            last_holds: Mutex::new(HashMap::new()),
             data_dir: config.data_dir,
             default_library_dir: config.library_dir,
             version: config.version,
@@ -213,7 +230,131 @@ impl StudioService {
         }
     }
 
+    pub fn push_workspace_event(&self, mut ev: flowdock_api::ops::WorkspaceEvent) {
+        let seq = self.event_seq.fetch_add(1, Ordering::Relaxed) + 1;
+        ev.seq = seq;
+        if ev.ts == 0 {
+            ev.ts = chrono::Utc::now().timestamp_millis();
+        }
+        {
+            let mut log = self.event_log.lock().unwrap();
+            if log.len() >= 200 {
+                log.pop_front();
+            }
+            log.push_back(ev.clone());
+        }
+        let _ = self.api_events.send(ev);
+    }
+
+    pub fn emit_workspace_deltas(&self) {
+        use flowdock_domain::{JobStage, JobStatus};
+        let now = chrono::Utc::now().timestamp_millis();
+        if let Ok(page) = self.store.load_jobs(60, None) {
+            let mut prev = self.last_job_states.lock().unwrap();
+            let mut to_emit = Vec::new();
+            for j in &page.jobs {
+                let cur = (j.status, j.stage);
+                if prev.get(&j.id) == Some(&cur) {
+                    continue;
+                }
+                prev.insert(j.id.clone(), cur);
+                let owner = self
+                    .store
+                    .get_job(&j.id)
+                    .ok()
+                    .flatten()
+                    .map(|r| r.owner);
+                let (kind, progress) = match j.status {
+                    JobStatus::Done => ("job_done", 1.0),
+                    JobStatus::Failed => ("job_failed", 1.0),
+                    JobStatus::Cancelled => ("job_cancelled", 1.0),
+                    JobStatus::Queued => ("job_stage", 0.05),
+                    JobStatus::Running => {
+                        let p = match j.stage {
+                            Some(JobStage::Waiting) | None => 0.08,
+                            Some(JobStage::Opening) => 0.15,
+                            Some(JobStage::Project) => 0.25,
+                            Some(JobStage::Settings) => 0.35,
+                            Some(JobStage::Assets | JobStage::Images) => 0.45,
+                            Some(JobStage::Prompt) => 0.55,
+                            Some(JobStage::Price) => 0.62,
+                            Some(JobStage::Submitting) => 0.72,
+                            Some(JobStage::Generating) => 0.82,
+                            Some(JobStage::Downloading) => 0.94,
+                        };
+                        ("job_stage", p)
+                    }
+                };
+                let status_str = serde_json::to_value(j.status)
+                    .ok()
+                    .and_then(|v| v.as_str().map(String::from));
+                let stage_str = j.stage.and_then(|st| {
+                    serde_json::to_value(st)
+                        .ok()
+                        .and_then(|v| v.as_str().map(String::from))
+                });
+                let msg = j
+                    .error
+                    .clone()
+                    .or_else(|| j.note.clone())
+                    .or_else(|| stage_str.clone())
+                    .or_else(|| status_str.clone());
+                to_emit.push(flowdock_api::ops::WorkspaceEvent {
+                    seq: 0,
+                    ts: now,
+                    kind: kind.to_string(),
+                    owner,
+                    job_id: Some(j.id.clone()),
+                    status: status_str,
+                    stage: stage_str,
+                    progress: Some(progress),
+                    total: Some(1.0),
+                    message: msg,
+                    profile_id: j.profile_id.clone(),
+                    action_required: None,
+                });
+            }
+            drop(prev);
+            for ev in to_emit {
+                self.push_workspace_event(ev);
+            }
+        }
+
+        let holds = self.queue.view().holds;
+        let mut prev_holds = self.last_holds.lock().unwrap();
+        let mut hold_events = Vec::new();
+        for (pid, reason) in &holds {
+            if prev_holds.get(pid) != Some(reason) {
+                hold_events.push(flowdock_api::ops::WorkspaceEvent {
+                    seq: 0,
+                    ts: now,
+                    kind: "needs_human".to_string(),
+                    owner: None,
+                    job_id: None,
+                    status: Some("held".into()),
+                    stage: None,
+                    progress: None,
+                    total: None,
+                    message: Some(reason.clone()),
+                    profile_id: Some(pid.clone()),
+                    action_required: Some(serde_json::json!({
+                        "kind": "verify_session",
+                        "profileId": pid,
+                        "reason": reason,
+                        "hint": "Open FlowDock -> Engine Diagnostics to verify Google session or resolve challenge, then release hold."
+                    })),
+                });
+            }
+        }
+        *prev_holds = holds.into_iter().collect();
+        drop(prev_holds);
+        for ev in hold_events {
+            self.push_workspace_event(ev);
+        }
+    }
+
     pub fn notify_change(&self) {
+        self.emit_workspace_deltas();
         let _ = self.events.send(ServiceEvent::SnapshotChanged);
     }
 
@@ -237,13 +378,23 @@ impl StudioService {
                 }
             }
         }
-        let page = self
+        let mut page = self
             .store
             .load_jobs(400, None)
             .unwrap_or(flowdock_store::JobsPage {
                 jobs: Vec::new(),
                 count_more: 0,
             });
+        let seg_map = self.store.list_all_output_segments().unwrap_or_default();
+        if !seg_map.is_empty() {
+            for job in &mut page.jobs {
+                for out in &mut job.outputs {
+                    if let Some(segs) = seg_map.get(&out.id) {
+                        out.segments = Some(segs.clone());
+                    }
+                }
+            }
+        }
         let mut characters = self.store.list_characters(false).unwrap_or_default();
         for ch in &mut characters {
             if let Ok(Some(asset)) = self.store.get_asset(&ch.portrait_token) {
@@ -739,11 +890,6 @@ impl StudioService {
     }
 
     pub fn add_batch_jobs(&self, input: BatchJobInput) -> Result<Vec<Job>, FlowDockError> {
-        if matches!(input.mode, JobMode::VideoExtend | JobMode::VideoEdit) {
-            return Err(FlowDockError::validation(
-                "Video extend/edit is not yet supported in this build",
-            ));
-        }
         if input.profile_ids.is_empty() {
             return Err(FlowDockError::validation("Select at least one profile"));
         }
@@ -774,6 +920,10 @@ impl StudioService {
                 source: None,
                 upscale_to: None,
                 edit_video: input.edit_video.clone(),
+                thinking_level: input.thinking_level,
+                image_upscale_to: None,
+                transparent_bg: input.transparent_bg,
+                segment_edit: None,
             })
             .map_err(|errs| {
                 FlowDockError::with_fields(
@@ -838,17 +988,557 @@ impl StudioService {
 
     pub fn follow_up_output_internal(
         &self,
-        _job_id: &str,
-        _index: u32,
-        _kind: FollowUpKind,
-        _prompt: &str,
-        _owner: String,
-        _idempotency_key: Option<String>,
-        _key_id: Option<String>,
+        job_id: &str,
+        index: u32,
+        kind: FollowUpKind,
+        prompt: &str,
+        owner: String,
+        idempotency_key: Option<String>,
+        key_id: Option<String>,
     ) -> Result<Job, FlowDockError> {
-        Err(FlowDockError::validation(
-            "Video extend/edit is not yet supported in this build",
-        ))
+        self.follow_up_output_with_options(
+            job_id,
+            index,
+            kind,
+            prompt,
+            None,
+            None,
+            owner,
+            idempotency_key,
+            key_id,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn follow_up_output_with_options(
+        &self,
+        job_id: &str,
+        index: u32,
+        kind: FollowUpKind,
+        prompt: &str,
+        model_override: Option<String>,
+        duration_override: Option<u8>,
+        owner: String,
+        idempotency_key: Option<String>,
+        key_id: Option<String>,
+    ) -> Result<Job, FlowDockError> {
+        self.follow_up_output_with_nb3_options(
+            job_id,
+            index,
+            kind,
+            prompt,
+            model_override,
+            duration_override,
+            None,
+            None,
+            None,
+            None,
+            owner,
+            idempotency_key,
+            key_id,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn follow_up_output_with_nb3_options(
+        &self,
+        job_id: &str,
+        index: u32,
+        kind: FollowUpKind,
+        prompt: &str,
+        model_override: Option<String>,
+        duration_override: Option<u8>,
+        aspect_override: Option<String>,
+        resolution_override: Option<String>,
+        thinking_level: Option<ThinkingLevel>,
+        transparent_bg: Option<bool>,
+        owner: String,
+        idempotency_key: Option<String>,
+        key_id: Option<String>,
+    ) -> Result<Job, FlowDockError> {
+        let trimmed = prompt.trim();
+        if trimmed.is_empty() {
+            return Err(FlowDockError::validation("Enter an edit or extend instruction"));
+        }
+        let parent = self
+            .store
+            .get_job(job_id)?
+            .ok_or_else(|| FlowDockError::not_found("Parent job not found"))?;
+        let parent_output = parent
+            .job
+            .outputs
+            .iter()
+            .find(|o| o.index == index)
+            .or_else(|| parent.job.outputs.get(index as usize))
+            .cloned()
+            .ok_or_else(|| FlowDockError::not_found("Parent output not found"))?;
+
+        let source = parent.flow_refs.as_ref().and_then(|refs| {
+            let out_ref = refs
+                .outputs
+                .get(index as usize)
+                .or_else(|| refs.outputs.first())?;
+            let item_id = out_ref
+                .item_id
+                .clone()
+                .unwrap_or_else(|| out_ref.media_id.clone());
+            Some(flowdock_domain::UpscaleSource {
+                job_id: parent.job.id.clone(),
+                index,
+                media_id: out_ref.media_id.clone(),
+                item_id,
+                project_id: refs.project_id.clone(),
+                scene_id: refs.scene_id.clone(),
+            })
+        });
+
+        let (mode, model, resolution, duration_sec, ref_images, final_source) = match (parent_output.kind, kind) {
+            (FlowKind::Image, FollowUpKind::Edit) => {
+                let model = model_override
+                    .filter(|m| flowdock_domain::model_by_id(m).is_some_and(|mi| mi.kind == FlowKind::Image))
+                    .unwrap_or_else(|| {
+                        if flowdock_domain::model_by_id(&parent.job.spec.model)
+                            .is_some_and(|mi| mi.kind == FlowKind::Image)
+                        {
+                            parent.job.spec.model.clone()
+                        } else {
+                            "nano-banana-2.1".to_string()
+                        }
+                    });
+                let fallback_refs = if source.is_none() {
+                    let asset = self.stage_local_file(Path::new(&parent_output.url))?;
+                    Some(vec![asset.token])
+                } else {
+                    None
+                };
+                (
+                    JobMode::ImageEdit,
+                    model,
+                    resolution_override,
+                    None,
+                    fallback_refs,
+                    source,
+                )
+            }
+            (FlowKind::Image, FollowUpKind::Extend) => {
+                return Err(FlowDockError::validation(
+                    "Images cannot be extended — use Edit Image or Animate instead",
+                ));
+            }
+            (FlowKind::Video, FollowUpKind::Edit) => {
+                let src = source.ok_or_else(|| {
+                    FlowDockError::validation("Source video has no active Flow reference to edit")
+                })?;
+                let dur = parent_output
+                    .duration_ms
+                    .map(|ms| ((ms as f64) / 1000.0).round().clamp(3.0, 15.0) as u8)
+                    .or(parent.job.spec.duration_sec)
+                    .or(Some(8));
+                (
+                    JobMode::VideoEdit,
+                    "omni-1.2-flash".to_string(),
+                    parent.job.spec.resolution.clone().or_else(|| Some("720p".into())),
+                    dur,
+                    None,
+                    Some(src),
+                )
+            }
+            (FlowKind::Video, FollowUpKind::Extend) => {
+                let src = source.ok_or_else(|| {
+                    FlowDockError::validation("Source video has no active Flow reference to extend")
+                })?;
+                let dur = duration_override.unwrap_or(4).clamp(3, 10);
+                (
+                    JobMode::VideoExtend,
+                    "omni-1.2-flash".to_string(),
+                    Some("720p".to_string()),
+                    Some(dur),
+                    None,
+                    Some(src),
+                )
+            }
+        };
+
+        let final_aspect = aspect_override
+            .filter(|a| !a.trim().is_empty())
+            .unwrap_or_else(|| parent.job.spec.aspect.clone());
+        let spec = validate_spec(&JobSpec {
+            mode,
+            prompt: trimmed.to_string(),
+            model,
+            aspect: final_aspect,
+            count: 1,
+            resolution,
+            duration_sec,
+            start_image: None,
+            end_image: None,
+            ref_images,
+            characters: None,
+            source: final_source,
+            upscale_to: None,
+            edit_video: None,
+            thinking_level,
+            image_upscale_to: None,
+            transparent_bg,
+            segment_edit: None,
+        })
+        .map_err(|errs| {
+            FlowDockError::with_fields(
+                flowdock_domain::ErrorCode::Validation,
+                "Invalid follow-up edit parameters",
+                errs,
+            )
+        })?;
+
+        let pid = parent
+            .job
+            .profile_id
+            .clone()
+            .or_else(|| {
+                self.store
+                    .list_profiles()
+                    .ok()
+                    .and_then(|ps| ps.into_iter().next().map(|p| p.id))
+            })
+            .ok_or_else(|| FlowDockError::validation("No account profile available for this edit"))?;
+
+        let new_id = Uuid::new_v4().to_string();
+        let estimate = estimate_credits(&spec);
+        self.queue.enqueue(&[NewJob {
+            id: new_id.clone(),
+            batch_id: Uuid::new_v4().to_string(),
+            profile_id: Some(pid.clone()),
+            pool: vec![pid],
+            pinned: true,
+            spec,
+            estimate,
+            owner,
+            turn_id: None,
+            idempotency_key,
+            request_hash: None,
+            parent_output_id: Some(parent_output.id),
+            origin: Some(JobOrigin::Studio),
+            owner_label: key_id,
+            character_ids: None,
+        }])?;
+        self.notify_change();
+        Ok(self.store.get_job(&new_id)?.unwrap().job)
+    }
+
+    pub fn upscale_image_output(
+        &self,
+        job_id: &str,
+        index: u32,
+        target: ImageUpscaleTarget,
+        owner: String,
+    ) -> Result<Job, FlowDockError> {
+        let parent = self
+            .store
+            .get_job(job_id)?
+            .ok_or_else(|| FlowDockError::not_found("Parent job not found"))?;
+        let parent_output = parent
+            .job
+            .outputs
+            .iter()
+            .find(|o| o.index == index)
+            .or_else(|| parent.job.outputs.get(index as usize))
+            .cloned()
+            .ok_or_else(|| FlowDockError::not_found("Parent output not found"))?;
+        if parent_output.kind != FlowKind::Image {
+            return Err(FlowDockError::validation(
+                "2K/4K/8K image upscale is only available for image outputs",
+            ));
+        }
+        let refs = parent
+            .flow_refs
+            .ok_or_else(|| FlowDockError::validation("Parent image has no active Flow reference"))?;
+        let output_ref = refs
+            .outputs
+            .get(index as usize)
+            .or_else(|| refs.outputs.first())
+            .ok_or_else(|| FlowDockError::not_found("Output Flow reference missing"))?;
+        let item_id = output_ref
+            .item_id
+            .clone()
+            .unwrap_or_else(|| output_ref.media_id.clone());
+
+        let spec = validate_spec(&JobSpec {
+            mode: JobMode::ImageUpscale,
+            prompt: parent.job.spec.prompt.clone(),
+            model: "nano-banana-3".into(),
+            aspect: "original".into(),
+            count: 1,
+            resolution: None,
+            duration_sec: None,
+            start_image: None,
+            end_image: None,
+            ref_images: None,
+            characters: None,
+            source: Some(UpscaleSource {
+                job_id: parent.job.id.clone(),
+                index,
+                media_id: output_ref.media_id.clone(),
+                item_id,
+                project_id: refs.project_id,
+                scene_id: None,
+            }),
+            upscale_to: None,
+            edit_video: None,
+            thinking_level: None,
+            image_upscale_to: Some(target),
+            transparent_bg: None,
+            segment_edit: None,
+        })
+        .map_err(|errs| {
+            FlowDockError::with_fields(
+                flowdock_domain::ErrorCode::Validation,
+                "Image upscale parameters invalid",
+                errs,
+            )
+        })?;
+
+        let pid = parent
+            .job
+            .profile_id
+            .clone()
+            .or_else(|| {
+                self.store
+                    .list_profiles()
+                    .ok()
+                    .and_then(|ps| ps.into_iter().next().map(|p| p.id))
+            })
+            .ok_or_else(|| FlowDockError::validation("No account profile available for upscale"))?;
+
+        let new_id = Uuid::new_v4().to_string();
+        let estimate = estimate_credits(&spec);
+        self.queue.enqueue(&[NewJob {
+            id: new_id.clone(),
+            batch_id: Uuid::new_v4().to_string(),
+            profile_id: Some(pid.clone()),
+            pool: vec![pid],
+            pinned: true,
+            spec,
+            estimate,
+            owner,
+            turn_id: None,
+            idempotency_key: None,
+            request_hash: None,
+            parent_output_id: Some(parent_output.id),
+            origin: Some(JobOrigin::Studio),
+            owner_label: None,
+            character_ids: None,
+        }])?;
+        self.notify_change();
+        Ok(self.store.get_job(&new_id)?.unwrap().job)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn segment_edit_output(
+        &self,
+        job_id: &str,
+        index: u32,
+        prompt: &str,
+        segment_edit: SegmentEditSpec,
+        model_override: Option<String>,
+        resolution: Option<String>,
+        thinking_level: Option<ThinkingLevel>,
+        owner: String,
+    ) -> Result<Job, FlowDockError> {
+        let parent = self
+            .store
+            .get_job(job_id)?
+            .ok_or_else(|| FlowDockError::not_found("Parent job not found"))?;
+        let parent_output = parent
+            .job
+            .outputs
+            .iter()
+            .find(|o| o.index == index)
+            .or_else(|| parent.job.outputs.get(index as usize))
+            .cloned()
+            .ok_or_else(|| FlowDockError::not_found("Parent output not found"))?;
+        if parent_output.kind != FlowKind::Image {
+            return Err(FlowDockError::validation(
+                "Layer & spatial controls only apply to images",
+            ));
+        }
+        let refs = parent
+            .flow_refs
+            .ok_or_else(|| FlowDockError::validation("Parent image has no active Flow reference"))?;
+        let output_ref = refs
+            .outputs
+            .get(index as usize)
+            .or_else(|| refs.outputs.first())
+            .ok_or_else(|| FlowDockError::not_found("Output Flow reference missing"))?;
+        let item_id = output_ref
+            .item_id
+            .clone()
+            .unwrap_or_else(|| output_ref.media_id.clone());
+
+        let model = model_override
+            .filter(|m| flowdock_domain::model_by_id(m).is_some_and(|mi| mi.kind == FlowKind::Image))
+            .unwrap_or_else(|| "nano-banana-3".to_string());
+
+        let spec = validate_spec(&JobSpec {
+            mode: JobMode::ImageSegment,
+            prompt: prompt.trim().to_string(),
+            model,
+            aspect: "original".into(),
+            count: 1,
+            resolution,
+            duration_sec: None,
+            start_image: None,
+            end_image: None,
+            ref_images: None,
+            characters: None,
+            source: Some(UpscaleSource {
+                job_id: parent.job.id.clone(),
+                index,
+                media_id: output_ref.media_id.clone(),
+                item_id,
+                project_id: refs.project_id,
+                scene_id: None,
+            }),
+            upscale_to: None,
+            edit_video: None,
+            thinking_level,
+            image_upscale_to: None,
+            transparent_bg: None,
+            segment_edit: Some(segment_edit),
+        })
+        .map_err(|errs| {
+            FlowDockError::with_fields(
+                flowdock_domain::ErrorCode::Validation,
+                "Invalid layer/segment parameters",
+                errs,
+            )
+        })?;
+
+        let pid = parent
+            .job
+            .profile_id
+            .clone()
+            .or_else(|| {
+                self.store
+                    .list_profiles()
+                    .ok()
+                    .and_then(|ps| ps.into_iter().next().map(|p| p.id))
+            })
+            .ok_or_else(|| FlowDockError::validation("No account profile available"))?;
+
+        let new_id = Uuid::new_v4().to_string();
+        let estimate = estimate_credits(&spec);
+        self.queue.enqueue(&[NewJob {
+            id: new_id.clone(),
+            batch_id: Uuid::new_v4().to_string(),
+            profile_id: Some(pid.clone()),
+            pool: vec![pid],
+            pinned: true,
+            spec,
+            estimate,
+            owner,
+            turn_id: None,
+            idempotency_key: None,
+            request_hash: None,
+            parent_output_id: Some(parent_output.id),
+            origin: Some(JobOrigin::Studio),
+            owner_label: None,
+            character_ids: None,
+        }])?;
+        self.notify_change();
+        Ok(self.store.get_job(&new_id)?.unwrap().job)
+    }
+
+    pub async fn inspect_image_segments(
+        &self,
+        output_id: &str,
+    ) -> Result<Vec<ImageSegmentBox>, FlowDockError> {
+        let out_rec = self
+            .store
+            .get_output(output_id)?
+            .ok_or_else(|| FlowDockError::not_found("Output not found"))?;
+        if out_rec.kind != FlowKind::Image {
+            return Err(FlowDockError::validation(
+                "Object segmentation is only supported for image outputs",
+            ));
+        }
+        let parent = self
+            .store
+            .get_job(&out_rec.job_id)?
+            .ok_or_else(|| FlowDockError::not_found("Parent job not found"))?;
+        let refs = parent
+            .flow_refs
+            .ok_or_else(|| FlowDockError::validation("Image has no active Flow reference"))?;
+        let output_ref = refs
+            .outputs
+            .get(out_rec.index as usize)
+            .or_else(|| refs.outputs.first())
+            .ok_or_else(|| FlowDockError::not_found("Output Flow reference missing"))?;
+        let item_id = output_ref
+            .item_id
+            .clone()
+            .unwrap_or_else(|| output_ref.media_id.clone());
+        let src = UpscaleSource {
+            job_id: parent.job.id.clone(),
+            index: out_rec.index,
+            media_id: output_ref.media_id.clone(),
+            item_id,
+            project_id: refs.project_id,
+            scene_id: None,
+        };
+        let pid = parent
+            .job
+            .profile_id
+            .clone()
+            .or_else(|| {
+                self.store
+                    .list_profiles()
+                    .ok()
+                    .and_then(|ps| ps.into_iter().next().map(|p| p.id))
+            })
+            .ok_or_else(|| FlowDockError::validation("No account profile available"))?;
+
+        let sess = {
+            let existing = {
+                let map = self.runtimes.lock().unwrap();
+                match map.get(&pid).and_then(|r| r.chrome.as_ref()) {
+                    Some(ActiveChrome::Control(s)) => Some(s.clone()),
+                    _ => None,
+                }
+            };
+            match existing {
+                Some(s) => s,
+                None => {
+                    let edit = flowdock_flow::edit_url(&src.project_id, &src.item_id);
+                    self.start_chrome(&pid, ChromeMode::Control, Some(&edit))
+                        .await?;
+                    let map = self.runtimes.lock().unwrap();
+                    match map.get(&pid).and_then(|r| r.chrome.as_ref()) {
+                        Some(ActiveChrome::Control(s)) => s.clone(),
+                        _ => {
+                            return Err(FlowDockError::chrome(
+                                "Controlled engine session unavailable for segmentation",
+                            ));
+                        }
+                    }
+                }
+            }
+        };
+
+        let edit = flowdock_flow::edit_url(&src.project_id, &src.item_id);
+        let ch = {
+            let g = sess.lock().await;
+            g.work_tab(|u| u.starts_with(flowdock_flow::FLOW_ORIGIN), &edit)
+                .await?
+        };
+        let tab = flowdock_chrome::TabControl::new(ch);
+        let segments = flowdock_flow::probe_image_segments(&tab, &src)
+            .await
+            .map_err(FlowDockError::from)?;
+        let now = chrono::Utc::now().timestamp_millis();
+        self.store
+            .set_output_segments(output_id, &segments, now)?;
+        self.notify_change();
+        Ok(segments)
     }
 
     pub fn upscale_output_internal(
@@ -922,6 +1612,10 @@ impl StudioService {
             }),
             upscale_to: Some(target),
             edit_video: None,
+            thinking_level: None,
+            image_upscale_to: None,
+            transparent_bg: None,
+            segment_edit: None,
         })
         .map_err(|_| FlowDockError::validation("Output cannot be upscaled"))?;
 
@@ -1146,6 +1840,10 @@ impl StudioService {
                     source: None,
                     upscale_to: None,
                     edit_video: None,
+                    thinking_level: None,
+                    image_upscale_to: None,
+                    transparent_bg: None,
+                    segment_edit: None,
                 },
                 estimate: 0,
                 owner: "ui".into(),
@@ -1365,9 +2063,20 @@ impl StudioService {
         format!(
             "# FlowDock Agent Guide ({version})\n\n\
              Local REST: http://127.0.0.1:{port}/v1\n\
-             Local MCP:  http://127.0.0.1:{port}/mcp\n\
+             Local MCP:  http://127.0.0.1:{port}/mcp (POST JSON-RPC + Streamable HTTP SSE, GET server-initiated SSE)\n\
+             REST SSE:   http://127.0.0.1:{port}/v1/events?cursor=0\n\
              OpenAPI:    http://127.0.0.1:{port}/v1/openapi.json{remote_line}\n\
-             Send `Authorization: Bearer fsk_...` and `Idempotency-Key` on every credit-spending POST.\n",
+             ## Auth & Safety\n\
+             - Send `Authorization: Bearer fsk_...` on all requests.\n\
+             - Send `Idempotency-Key` on every credit-spending REST POST (and `request_id` on MCP mutating tools).\n\n\
+             ## Real-Time Progress & Events\n\
+             - **MCP Streamable HTTP progress**: call `flow_wait_job` with `Accept: text/event-stream` and `params._meta.progressToken` to receive live `notifications/progress` frames (0.05..1.0) plus the final JSON-RPC response.\n\
+             - **MCP Server SSE**: open `GET /mcp` with `Accept: text/event-stream` for `notifications/resources/updated` and `notifications/message` (including `needs_human` account alerts).\n\
+             - **Universal Long-Poll**: call `flow_poll_events(cursor, timeout_sec)` when your MCP client does not support SSE notifications.\n\
+             - **Dynamic Resources**: read or subscribe to `flowdock://queue`, `flowdock://accounts`, and `flowdock://jobs/{{id}}`.\n\n\
+             ## Nano Banana 3 & Follow-Up Workflows\n\
+             - Generate images with `flow_generate` (15 aspect ratios, optional `thinkingLevel`: `low|medium|high|extra_thorough`, `transparentBg: true`).\n\
+             - Follow-up edits: `flow_edit_image`, `flow_detect_objects`, `flow_layer_edit` (`edit|remove_background|extract_layer|recolor|remove_object|transform`), `flow_upscale` (`target`: `2k|4k|8k` for images, `720p|1080p` for videos), `flow_extend_video`, `flow_edit_video`.\n",
             version = self.version
         )
     }

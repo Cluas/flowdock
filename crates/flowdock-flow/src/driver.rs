@@ -8,8 +8,9 @@ use chrono::{Datelike, TimeZone, Timelike};
 use flowdock_chrome::{modifiers, ObservedResponse, TabControl};
 use flowdock_domain::{
     estimate_credits, is_omni, kind_of, model_by_id, parse_prompt_segments, upscaled_media_id,
-    FlowDockError, FlowKind, FlowOutputRef, FlowRefs, JobMode, JobSpec, JobStage, OutputVariant,
-    PromptSegment, TrackingMode, UpscaleTarget, MAX_ATTEMPTS,
+    FlowDockError, FlowKind, FlowOutputRef, FlowRefs, ImageSegmentBox, ImageUpscaleTarget,
+    JobMode, JobSpec, JobStage, OutputVariant, PromptSegment, SegmentAction, SegmentEditSpec,
+    TrackingMode, UpscaleSource, UpscaleTarget, MAX_ATTEMPTS,
 };
 use regex::Regex;
 use serde_json::Value;
@@ -28,10 +29,11 @@ use crate::protocol::{
     SignedUrls, STATUS_DONE, UPSCALE_RPC,
 };
 use crate::ui::{
-    aspect_icon, menu_item_aspect, menu_item_price, menu_item_upscale, probe_expression,
-    radio_by_duration, radio_by_icon, radio_by_label, ComposerState, Ctl, DialogButton,
-    DialogState, DomMediaItem, EditViewState, MenuItemState, PageState, PickerOption, PickerState,
-    Query, SettingsState,
+    aspect_icon, menu_item_aspect, menu_item_extend, menu_item_image_upscale, menu_item_price,
+    menu_item_upscale, probe_expression, radio_by_duration, radio_by_icon, radio_by_label,
+    radio_by_thinking_level, ComposerState, Ctl, DialogButton, DialogState, DomMediaItem,
+    EditViewState, MenuItemState, PageState, PickerOption, PickerState, Query, SegmentItemState,
+    SegmentOverlayState, SettingsState, TimelineState,
 };
 
 pub const FLOW_ORIGIN: &str = "https://flow.google.com";
@@ -370,8 +372,16 @@ pub fn variant_suffix(v: OutputVariant) -> &'static str {
         OutputVariant::Original => "",
         OutputVariant::P1080 => "-1080p",
         OutputVariant::P720 => "-720p",
+        OutputVariant::K2 => "-2k",
+        OutputVariant::K4 => "-4k",
+        OutputVariant::K8 => "-8k",
         OutputVariant::Extended => "-ext",
         OutputVariant::Edited => "-edit",
+        OutputVariant::Transparent => "-alpha",
+        OutputVariant::Layer => "-layer",
+        OutputVariant::Removed => "-clean",
+        OutputVariant::Recolored => "-color",
+        OutputVariant::Transformed => "-move",
     }
 }
 
@@ -684,17 +694,6 @@ impl FlowDriver {
 
     pub async fn run(&self) -> Result<(), FlowError> {
         self.check_cancelled()?;
-        if matches!(
-            self.job.spec.mode,
-            JobMode::VideoExtend | JobMode::VideoEdit
-        ) {
-            return Err(FlowError::new(
-                "Video extend/edit automation is not yet supported in this build",
-                FailureKind::Content,
-                "unsupported_mode",
-            ));
-        }
-
         self.tab.enable_network().await?;
         let listener_tasks = self.spawn_network_listeners();
 
@@ -706,6 +705,9 @@ impl FlowDriver {
             if self.job.spec.mode == JobMode::VideoUpscale {
                 return self.upscale().await;
             }
+            if self.job.spec.mode == JobMode::ImageUpscale {
+                return self.upscale_image_job().await;
+            }
             if self.job.spec.mode == JobMode::CharacterSync {
                 let _ = self.prepare_characters().await?;
                 return Ok(());
@@ -715,11 +717,17 @@ impl FlowDriver {
             // completely and ONLY wait for / download outputs.
             let (refs, mut known) = match &self.job.flow {
                 Some(existing) => (existing.clone(), HashMap::new()),
-                None => {
-                    let chars = self.prepare_characters().await?;
-                    let pid = self.open_work().await?;
-                    self.generate(&pid, &chars).await?
-                }
+                None => match self.job.spec.mode {
+                    JobMode::ImageEdit => self.edit_image_job().await?,
+                    JobMode::ImageSegment => self.segment_image_job().await?,
+                    JobMode::VideoEdit => self.edit_video_job().await?,
+                    JobMode::VideoExtend => self.extend_video_job().await?,
+                    _ => {
+                        let chars = self.prepare_characters().await?;
+                        let pid = self.open_work().await?;
+                        self.generate(&pid, &chars).await?
+                    }
+                },
             };
 
             self.wait_outputs(&refs.project_id, &refs, &mut known)
@@ -1172,7 +1180,7 @@ impl FlowDriver {
                 c = self.composer(false).await?;
             }
             let slash_cmd = match spec.mode {
-                JobMode::Image => "/image",
+                JobMode::Image | JobMode::ImageEdit => "/image",
                 JobMode::VideoFrames => "/animate",
                 _ => "/video",
             };
@@ -1222,7 +1230,8 @@ impl FlowDriver {
             .iter()
             .map(|ch| (ch.id.clone(), ch.name.clone()))
             .collect();
-        let segs = parse_prompt_segments(&spec.prompt, &char_pairs);
+        let prompt_text = prompt_with_alpha_hint(&spec.prompt, spec.transparent_bg);
+        let segs = parse_prompt_segments(&prompt_text, &char_pairs);
         self.type_prompt(&segs, chars, true).await?;
 
         let c_check = self.composer(false).await?;
@@ -1249,6 +1258,951 @@ impl FlowDriver {
         };
 
         self.press(pid, price, true).await
+    }
+
+    async fn open_edit_stage(
+        &self,
+        src: &UpscaleSource,
+        want_image: bool,
+    ) -> Result<String, FlowError> {
+        self.hooks.stage(JobStage::Project, None);
+        let direct_url = if !want_image
+            && let Some(scene_id) = src.scene_id.as_deref().filter(|s| !s.is_empty())
+        {
+            scene_url(&src.project_id, scene_id)
+        } else {
+            edit_url(&src.project_id, &src.item_id)
+        };
+        self.tab
+            .navigate(&direct_url, flowdock_chrome::NAV_REPLY_MS)
+            .await?;
+
+        let probe_ready = |e: &EditViewState| {
+            if want_image {
+                e.image_editor || e.stage_edit_pill.is_some()
+            } else {
+                e.video_editor
+            }
+        };
+
+        let first_wait_ms = if src.item_id == src.media_id {
+            8_000
+        } else {
+            self.timeouts.open_ms
+        };
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(first_wait_ms);
+        while tokio::time::Instant::now() < deadline {
+            self.check_cancelled()?;
+            if let Ok(p) = self.probe::<PageState>(&Query::Page).await {
+                self.assert_account(&p)?;
+            }
+            if let Ok(e) = self.probe::<EditViewState>(&Query::Edit).await
+                && probe_ready(&e)
+            {
+                // If multiple history revisions exist on this item and the requested media_id
+                // isn't currently selected, click its history tile so we branch from the exact version.
+                if let Ok(hist) = self
+                    .probe::<crate::ui::HistoryState>(&Query::History { index: None })
+                    .await
+                    && let Some(tile) = hist
+                        .tiles
+                        .iter()
+                        .find(|t| t.media_id.as_deref() == Some(src.media_id.as_str()) && !t.selected)
+                {
+                    let _ = self.tab.click(tile.rect.x, tile.rect.y).await;
+                    tokio::time::sleep(Duration::from_millis(600)).await;
+                }
+                return Ok(src.project_id.clone());
+            }
+            tokio::time::sleep(Duration::from_millis(400)).await;
+        }
+
+        // Fallback for items stored before Flow Ultra edit item_id resolution (where item_id == media_id):
+        // open the project page, scroll the tile matching `src.media_id` into view, and click it.
+        self.tab
+            .navigate(&project_url(&src.project_id), flowdock_chrome::NAV_REPLY_MS)
+            .await?;
+        let proj_deadline = tokio::time::Instant::now() + Duration::from_millis(self.timeouts.open_ms);
+        while tokio::time::Instant::now() < proj_deadline {
+            self.check_cancelled()?;
+            let encoded_mid = serde_json::to_string(&src.media_id).unwrap_or_else(|_| "\"\"".into());
+            let click_js = format!(
+                r#"(() => {{
+                  const mid = {encoded_mid};
+                  const img = [...document.querySelectorAll('img')].find((i) =>
+                    i.getAttribute('data-media-id') === mid || (i.src || '').includes(mid)
+                  );
+                  if (!img) return null;
+                  const tile = img.closest('flow-image-tile, flow-video-tile, flow-tile-container') || img;
+                  tile.scrollIntoView({{ block: 'center' }});
+                  const r = img.getBoundingClientRect();
+                  if (r.width < 10 || r.height < 10) return null;
+                  return {{ x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }};
+                }})()"#
+            );
+            if let Ok(val) = self.tab.evaluate(&click_js).await
+                && let (Some(x), Some(y)) = (
+                    val.get("x").and_then(Value::as_f64),
+                    val.get("y").and_then(Value::as_f64),
+                )
+            {
+                tokio::time::sleep(Duration::from_millis(400)).await;
+                self.tab.click(x, y).await?;
+                let stage_deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+                while tokio::time::Instant::now() < stage_deadline {
+                    self.check_cancelled()?;
+                    if let Ok(e) = self.probe::<EditViewState>(&Query::Edit).await
+                        && probe_ready(&e)
+                    {
+                        return Ok(src.project_id.clone());
+                    }
+                    tokio::time::sleep(Duration::from_millis(400)).await;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(600)).await;
+        }
+
+        Err(FlowError::new(
+            "Source item could not be opened in Flow editor",
+            FailureKind::Content,
+            "source_missing",
+        ))
+    }
+
+    async fn edit_image_job(&self) -> Result<(FlowRefs, HashMap<String, MediaState>), FlowError> {
+        let spec = &self.job.spec;
+        let Some(src) = spec.source.as_ref() else {
+            // Local image edit: run `/image` on work project with the local image staged as reference.
+            let chars = self.prepare_characters().await?;
+            let pid = self.open_work().await?;
+            return self.generate(&pid, &chars).await;
+        };
+
+        let model = model_by_id(&spec.model).ok_or_else(|| {
+            FlowError::new(
+                format!("Unsupported model '{}'", spec.model),
+                FailureKind::Content,
+                "model",
+            )
+        })?;
+        let pid = self.open_edit_stage(src, true).await?;
+
+        // Click the floating `Edit` pill if the image edit prompt box is not yet open.
+        if self.composer(false).await.is_err() {
+            let e: EditViewState = self.probe(&Query::Edit).await?;
+            let pill = e
+                .stage_edit_pill
+                .ok_or_else(|| FlowError::ui_changed("Image stage Edit pill missing"))?;
+            self.click_ctl(&pill, 800).await?;
+        }
+
+        let comp_deadline = tokio::time::Instant::now() + Duration::from_millis(self.timeouts.ui_ms);
+        let c = loop {
+            self.check_cancelled()?;
+            if let Ok(comp) = self.composer(false).await {
+                break comp;
+            }
+            if tokio::time::Instant::now() > comp_deadline {
+                return Err(FlowError::ui_changed("Image edit prompt box did not open"));
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        };
+
+        // Configure Model, 15 Aspect Ratios (including Original), NB3 1K/2K & Thinking Level inside Image Edit settings popover.
+        // NEVER press Escape inside /edit/ (it exits the editor back to the project grid).
+        self.hooks.stage(JobStage::Settings, None);
+        let want_aspect = !spec.aspect.is_empty() && spec.aspect != "original";
+        let want_nb3_opts = spec.model == "nano-banana-3"
+            && (spec.resolution.is_some() || spec.thinking_level.is_some());
+        if let Some(trig) = c.trigger.as_ref()
+            && (!trig.text.contains(model.menu) || want_aspect || want_nb3_opts)
+        {
+            self.click_ctl(trig, 600).await?;
+            if let Ok(st) = self.probe::<SettingsState>(&Query::Settings).await {
+                if let Some(model_btn) = st.model
+                    && !model_btn.text.contains(model.menu)
+                {
+                    self.click_ctl(&model_btn, 500).await?;
+                    let items: Vec<MenuItemState> = self.probe(&Query::Menu).await?;
+                    if let Some(item) = items
+                        .iter()
+                        .find(|i| i.label == model.menu || i.label.starts_with(model.menu))
+                    {
+                        self.click_ctl(&item.ctl, 600).await?;
+                    }
+                }
+            }
+            if want_aspect {
+                let _ = self.pick_aspect(&spec.aspect).await;
+            }
+            self.apply_nb3_image_options(spec).await;
+            // Close settings popover by toggling trigger again (never Escape).
+            if let Ok(c2) = self.composer(false).await
+                && let Some(t2) = c2.trigger
+            {
+                let _ = self.click_ctl(&t2, 400).await;
+            }
+        }
+
+        if let Some(refs) = &spec.ref_images
+            && !refs.is_empty()
+        {
+            self.attach_job_images(spec).await?;
+        }
+
+        self.hooks.stage(JobStage::Prompt, None);
+        let prompt_text = prompt_with_alpha_hint(&spec.prompt, spec.transparent_bg);
+        let segs = vec![PromptSegment::Text(prompt_text)];
+        self.type_prompt(&segs, &HashMap::new(), false).await?;
+
+        self.hooks.stage(JobStage::Price, None);
+        let gate = self.hooks.check_price(Some(0), 0, Some((0, "Image Edit")));
+        let price = match gate {
+            GateResult::Ok { price } => price,
+            GateResult::Denied { code, message } => {
+                return Err(FlowError::new(message, FailureKind::Price, code));
+            }
+        };
+
+        self.press(&pid, price, false).await
+    }
+
+    async fn apply_nb3_image_options(&self, spec: &JobSpec) {
+        if spec.model != "nano-banana-3" {
+            return;
+        }
+        if let Some(res) = spec.resolution.as_deref() {
+            if let Ok(st) = self.probe::<SettingsState>(&Query::Settings).await
+                && let Some(r) = radio_by_label(&st, res)
+                && !r.ctl.checked
+                && !r.ctl.disabled
+            {
+                let _ = self.click_ctl(&r.ctl, 350).await;
+            }
+        }
+        if let Some(level) = spec.thinking_level {
+            if let Ok(st) = self.probe::<SettingsState>(&Query::Settings).await
+                && let Some(r) = radio_by_thinking_level(&st, level)
+                && !r.ctl.checked
+                && !r.ctl.disabled
+            {
+                let _ = self.click_ctl(&r.ctl, 350).await;
+            }
+        }
+    }
+
+    async fn upscale_image_job(&self) -> Result<(), FlowError> {
+        let src = self.job.spec.source.as_ref().ok_or_else(|| {
+            FlowError::new(
+                "Missing source image for upscale",
+                FailureKind::Content,
+                "no_source",
+            )
+        })?;
+        let target = self
+            .job
+            .spec
+            .image_upscale_to
+            .unwrap_or(ImageUpscaleTarget::K2);
+        let suffix = match target {
+            ImageUpscaleTarget::K2 => "2k",
+            ImageUpscaleTarget::K4 => "4k",
+            ImageUpscaleTarget::K8 => "8k",
+        };
+        let want_id = format!("{}-{suffix}", src.media_id);
+        if self.job.saved.contains(&want_id) {
+            return Ok(());
+        }
+
+        self.open_edit_stage(src, true).await?;
+        self.hooks.stage(JobStage::Settings, Some("Opening image download menu"));
+        let e: EditViewState = self.probe(&Query::Edit).await?;
+        let dl_btn = e.download.or(e.download_any).filter(|b| !b.disabled).ok_or_else(|| {
+            FlowError::new(
+                "Source image Download button not found",
+                FailureKind::Content,
+                "source_missing",
+            )
+        })?;
+        self.click_ctl(&dl_btn, 700).await?;
+
+        let items: Vec<MenuItemState> = self.probe(&Query::Menu).await?;
+        let item = menu_item_image_upscale(&items, target).ok_or_else(|| {
+            FlowError::new(
+                format!("Image upscale option ({}) unavailable on this account", suffix.to_uppercase()),
+                FailureKind::Content,
+                "upscale_missing",
+            )
+        })?;
+        if item.ctl.disabled {
+            return Err(FlowError::new(
+                format!("Image upscale option ({}) is disabled", suffix.to_uppercase()),
+                FailureKind::Content,
+                "upscale_disabled",
+            ));
+        }
+
+        let shown = menu_item_price(&item.label, &item.ctl.text);
+        let gate = self
+            .hooks
+            .check_price(shown, 0, Some((shown.unwrap_or(0), "Image Upscale")));
+        let price = match gate {
+            GateResult::Ok { price } => price,
+            GateResult::Denied { code, message } => {
+                return Err(FlowError::new(message, FailureKind::Price, code));
+            }
+        };
+
+        self.hooks.stage(JobStage::Submitting, Some("Upscaling image"));
+        self.hooks.pressing(price);
+
+        let refs = FlowRefs {
+            project_id: src.project_id.clone(),
+            outputs: vec![FlowOutputRef {
+                media_id: want_id.clone(),
+                item_id: Some(src.item_id.clone()),
+            }],
+            scene_id: None,
+        };
+        let dl_dir = self
+            .upload_dir
+            .join(format!("img-upscale-{}", self.job.id));
+        let item_ctl = item.ctl.clone();
+        let captured = self
+            .tab
+            .capture_download(
+                &dl_dir,
+                || async {
+                    self.click_ctl(&item_ctl, 500)
+                        .await
+                        .map_err(FlowDockError::from)
+                },
+                self.timeouts.upscale_ms,
+            )
+            .await;
+
+        let file_path = match captured {
+            Ok(p) => p,
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&dl_dir);
+                return Err(FlowError::from(e));
+            }
+        };
+
+        self.hooks.stage(JobStage::Downloading, None);
+        self.hooks.submitted(&refs, None);
+        let bytes = std::fs::read(&file_path).map_err(|e| {
+            FlowError::new(
+                format!("Failed to read upscaled image download: {e}"),
+                FailureKind::Transient,
+                "upscale_read",
+            )
+        })?;
+        let _ = std::fs::remove_dir_all(&dl_dir);
+        let result = save_media_bytes(&bytes, &self.hooks.dest_base(0), 512 * 1024 * 1024)
+            .map_err(FlowError::from)?;
+        self.hooks.output(0, &want_id, &result);
+        Ok(())
+    }
+
+    async fn activate_select_tool(&self) -> Result<SegmentOverlayState, FlowError> {
+        let initial: SegmentOverlayState = self.probe(&Query::Segments).await?;
+        if !initial.segments.is_empty() {
+            return Ok(initial);
+        }
+        let select_btn = initial
+            .select_tool
+            .filter(|b| !b.disabled)
+            .ok_or_else(|| FlowError::ui_changed("Image stage Select tool missing"))?;
+        self.click_ctl(&select_btn, 900).await?;
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(22);
+        let mut nudged = false;
+        loop {
+            self.check_cancelled()?;
+            if let Ok(ov) = self.probe::<SegmentOverlayState>(&Query::Segments).await {
+                if !ov.segments.is_empty() {
+                    return Ok(ov);
+                }
+                if !nudged
+                    && tokio::time::Instant::now() + Duration::from_secs(8) > deadline
+                    && let Some(st) = ov.stage
+                {
+                    nudged = true;
+                    let _ = self
+                        .tab
+                        .hover(st.x + st.w / 2.0, st.y + st.h / 2.0)
+                        .await;
+                }
+            }
+            if tokio::time::Instant::now() > deadline {
+                return Err(FlowError::new(
+                    "Flow did not detect selectable objects on this image",
+                    FailureKind::Content,
+                    "no_segments",
+                ));
+            }
+            tokio::time::sleep(Duration::from_millis(450)).await;
+        }
+    }
+
+    async fn click_mode_pill(&self, name: &str) -> Result<(), FlowError> {
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(self.timeouts.ui_ms);
+        while tokio::time::Instant::now() < deadline {
+            self.check_cancelled()?;
+            if let Ok(ov) = self.probe::<SegmentOverlayState>(&Query::Segments).await
+                && let Some(pill) = ov
+                    .modes
+                    .iter()
+                    .find(|m| m.text.eq_ignore_ascii_case(name) && !m.disabled)
+            {
+                self.click_ctl(pill, 650).await?;
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+        Err(FlowError::ui_changed(&format!(
+            "Segment mode pill '{name}' not found"
+        )))
+    }
+
+    async fn submit_with_trigger<F, Fut>(
+        &self,
+        pid: &str,
+        price: i64,
+        trigger: F,
+    ) -> Result<(FlowRefs, HashMap<String, MediaState>), FlowError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = Result<(), FlowError>>,
+    {
+        self.check_cancelled()?;
+        self.hooks.stage(JobStage::Submitting, None);
+        let mut before_media: HashSet<String> = self
+            .probe::<Vec<DomMediaItem>>(&Query::Media)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|m| m.media_id)
+            .collect();
+        for id in self
+            .observed_signed
+            .lock()
+            .expect("observed_signed poisoned")
+            .keys()
+        {
+            before_media.insert(id.clone());
+        }
+        let feed_mark = self.feed.lock().expect("feed poisoned").len();
+        let req_mark = self.requested.lock().expect("requested poisoned").len();
+        let wc_mark = *self.webchannel_hits.lock().expect("webchannel_hits poisoned");
+        self.hooks.pressing(price);
+        trigger().await?;
+
+        let (media, credits_after) = match self
+            .await_submit_or_ultra(pid, feed_mark, req_mark, wc_mark, &before_media)
+            .await?
+        {
+            SubmitOutcome::Classic(frame) => {
+                let media: Vec<MediaState> = extract_media(&frame.data)
+                    .into_iter()
+                    .filter(|m| m.item_id.is_some())
+                    .collect();
+                if media.is_empty() {
+                    return Err(FlowError::new(
+                        "Flow accepted layer edit without returning media IDs",
+                        FailureKind::Uncertain,
+                        "no_media",
+                    ));
+                }
+                (media, credits_from(&frame))
+            }
+            SubmitOutcome::Ultra(media) => {
+                let credits = *self.credits.lock().expect("credits poisoned");
+                (media, credits)
+            }
+        };
+
+        let refs = FlowRefs {
+            project_id: pid.to_string(),
+            outputs: media
+                .iter()
+                .map(|m| FlowOutputRef {
+                    media_id: m.media_id.clone(),
+                    item_id: m.item_id.clone(),
+                })
+                .collect(),
+            scene_id: None,
+        };
+        self.hooks.submitted(&refs, credits_after);
+        let known = media
+            .into_iter()
+            .map(|m| (m.media_id.clone(), m))
+            .collect();
+        Ok((refs, known))
+    }
+
+    async fn segment_image_job(&self) -> Result<(FlowRefs, HashMap<String, MediaState>), FlowError> {
+        let spec = &self.job.spec;
+        let src = spec.source.as_ref().ok_or_else(|| {
+            FlowError::new(
+                "Missing source image for layer/segment operation",
+                FailureKind::Content,
+                "no_source",
+            )
+        })?;
+        let seg_spec = spec.segment_edit.as_ref().ok_or_else(|| {
+            FlowError::new(
+                "Missing segment edit specification",
+                FailureKind::Content,
+                "no_segment_spec",
+            )
+        })?;
+
+        let pid = self.open_edit_stage(src, true).await?;
+        self.hooks.stage(JobStage::Settings, Some("Detecting image objects"));
+        let overlay = self.activate_select_tool().await?;
+        let chosen = pick_segment_item(&overlay.segments, seg_spec).ok_or_else(|| {
+            FlowError::new(
+                format!(
+                    "Could not find target object '{}' on Flow stage",
+                    seg_spec.target_label
+                ),
+                FailureKind::Content,
+                "segment_not_found",
+            )
+        })?;
+
+        if !chosen.selected {
+            self.tab.click(chosen.x, chosen.y).await?;
+            tokio::time::sleep(Duration::from_millis(700)).await;
+        }
+
+        let gate = self.hooks.check_price(Some(0), 0, Some((0, "NB3 Layer Edit")));
+        let price = match gate {
+            GateResult::Ok { price } => price,
+            GateResult::Denied { code, message } => {
+                return Err(FlowError::new(message, FailureKind::Price, code));
+            }
+        };
+
+        match seg_spec.action {
+            SegmentAction::Edit => {
+                self.click_mode_pill("Edit").await?;
+                self.hooks.stage(JobStage::Prompt, None);
+                let ov = self.probe::<SegmentOverlayState>(&Query::Segments).await?;
+                let pb = ov
+                    .prompt_box
+                    .ok_or_else(|| FlowError::ui_changed("Segment edit prompt box missing"))?;
+                self.click_ctl(&pb, 250).await?;
+                self.tab.insert_text(&spec.prompt).await?;
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                let ov2 = self.probe::<SegmentOverlayState>(&Query::Segments).await?;
+                let gen_btn = ov2
+                    .generate
+                    .filter(|b| !b.disabled)
+                    .ok_or_else(|| FlowError::ui_changed("Segment edit generate button missing"))?;
+                self.submit_with_trigger(&pid, price, || async {
+                    self.click_ctl(&gen_btn, 300).await
+                })
+                .await
+            }
+            SegmentAction::RemoveBackground => {
+                self.click_mode_pill("Extract").await?;
+                let ov = self.probe::<SegmentOverlayState>(&Query::Segments).await?;
+                let btn = ov
+                    .action_buttons
+                    .iter()
+                    .find(|b| b.text.to_ascii_lowercase().contains("remove background"))
+                    .cloned()
+                    .ok_or_else(|| FlowError::ui_changed("Remove background [NB3] button missing"))?;
+                self.submit_with_trigger(&pid, price, || async {
+                    self.click_ctl(&btn, 800).await?;
+                    if let Ok(after) = self.probe::<SegmentOverlayState>(&Query::Segments).await
+                        && let Some(done) = after
+                            .action_buttons
+                            .iter()
+                            .find(|b| b.text.eq_ignore_ascii_case("Done") && !b.disabled)
+                    {
+                        let _ = self.click_ctl(done, 400).await;
+                    }
+                    Ok(())
+                })
+                .await
+            }
+            SegmentAction::ExtractLayer => {
+                self.click_mode_pill("Extract").await?;
+                let ov = self.probe::<SegmentOverlayState>(&Query::Segments).await?;
+                let btn = ov
+                    .action_buttons
+                    .iter()
+                    .find(|b| {
+                        let low = b.text.to_ascii_lowercase();
+                        low.contains("extract") && !low.contains("remove background")
+                    })
+                    .cloned()
+                    .ok_or_else(|| FlowError::ui_changed("Extract [NB3] layer button missing"))?;
+                self.submit_with_trigger(&pid, price, || async {
+                    self.click_ctl(&btn, 800).await?;
+                    if let Ok(after) = self.probe::<SegmentOverlayState>(&Query::Segments).await
+                        && let Some(done) = after
+                            .action_buttons
+                            .iter()
+                            .find(|b| b.text.eq_ignore_ascii_case("Done") && !b.disabled)
+                    {
+                        let _ = self.click_ctl(done, 400).await;
+                    }
+                    Ok(())
+                })
+                .await
+            }
+            SegmentAction::Recolor => {
+                let hex = seg_spec.color_hex.as_deref().ok_or_else(|| {
+                    FlowError::new(
+                        "Missing hex color for recolor",
+                        FailureKind::Content,
+                        "no_color_hex",
+                    )
+                })?;
+                self.click_mode_pill("Color").await?;
+                let ov = self.probe::<SegmentOverlayState>(&Query::Segments).await?;
+                let input = ov
+                    .hex_input
+                    .ok_or_else(|| FlowError::ui_changed("Color picker hex input missing"))?;
+                self.click_ctl(&input.ctl, 250).await?;
+                #[cfg(target_os = "macos")]
+                const SELECT_ALL_MOD: u8 = modifiers::META;
+                #[cfg(not(target_os = "macos"))]
+                const SELECT_ALL_MOD: u8 = modifiers::CTRL;
+                self.tab.key("a", SELECT_ALL_MOD).await?;
+                self.tab.insert_text(hex).await?;
+                self.tab.key("Enter", 0).await?;
+                tokio::time::sleep(Duration::from_millis(450)).await;
+                let ov2 = self.probe::<SegmentOverlayState>(&Query::Segments).await?;
+                let done = ov2
+                    .action_buttons
+                    .iter()
+                    .find(|b| {
+                        let low = b.text.to_ascii_lowercase();
+                        (low == "done" || low == "apply") && !b.disabled
+                    })
+                    .cloned()
+                    .or(ov2.generate)
+                    .ok_or_else(|| FlowError::ui_changed("Color Done/Apply button missing"))?;
+                self.submit_with_trigger(&pid, price, || async {
+                    self.click_ctl(&done, 400).await
+                })
+                .await
+            }
+            SegmentAction::RemoveObject => {
+                self.submit_with_trigger(&pid, price, || async {
+                    self.click_mode_pill("Remove").await?;
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    if let Ok(ov) = self.probe::<SegmentOverlayState>(&Query::Segments).await
+                        && let Some(confirm) = ov.action_buttons.iter().find(|b| {
+                            let low = b.text.to_ascii_lowercase();
+                            (low == "done" || low == "remove" || low == "confirm") && !b.disabled
+                        })
+                    {
+                        let _ = self.click_ctl(confirm, 350).await;
+                    }
+                    Ok(())
+                })
+                .await
+            }
+            SegmentAction::Transform => {
+                let tf = seg_spec.transform.as_ref().ok_or_else(|| {
+                    FlowError::new(
+                        "Missing spatial transform parameters",
+                        FailureKind::Content,
+                        "no_transform",
+                    )
+                })?;
+                self.hooks.stage(JobStage::Prompt, Some("Applying spatial transform"));
+                let mut ov = self.probe::<SegmentOverlayState>(&Query::Segments).await?;
+                let stage = ov
+                    .stage
+                    .ok_or_else(|| FlowError::ui_changed("Image stage rect missing"))?;
+                let handles = ov.transformer.as_ref().ok_or_else(|| {
+                    FlowError::ui_changed("Segment spatial transformer not mounted")
+                })?;
+
+                // 1. Move (dx_pm / dy_pm relative to stage dimensions)
+                if tf.dx_pm != 0 || tf.dy_pm != 0 {
+                    let dx = (tf.dx_pm as f64 / 1000.0) * stage.w;
+                    let dy = (tf.dy_pm as f64 / 1000.0) * stage.h;
+                    self.tab
+                        .drag(
+                            handles.center.x,
+                            handles.center.y,
+                            handles.center.x + dx,
+                            handles.center.y + dy,
+                            12,
+                        )
+                        .await?;
+                    tokio::time::sleep(Duration::from_millis(450)).await;
+                    ov = self.probe::<SegmentOverlayState>(&Query::Segments).await?;
+                }
+
+                // 2. Scale (drag bottom-right corner handle radially from center)
+                if tf.scale_pct != 100
+                    && let Some(h) = ov.transformer.as_ref()
+                {
+                    let ratio = tf.scale_pct as f64 / 100.0;
+                    let corner = h
+                        .corners
+                        .iter()
+                        .max_by(|a, b| {
+                            (a.x + a.y)
+                                .partial_cmp(&(b.x + b.y))
+                                .unwrap_or(std::cmp::Ordering::Equal)
+                        })
+                        .map(|c| (c.x, c.y))
+                        .unwrap_or((h.center.x + h.center.w / 2.0, h.center.y + h.center.h / 2.0));
+                    let to_x = h.center.x + (corner.0 - h.center.x) * ratio;
+                    let to_y = h.center.y + (corner.1 - h.center.y) * ratio;
+                    self.tab.drag(corner.0, corner.1, to_x, to_y, 12).await?;
+                    tokio::time::sleep(Duration::from_millis(450)).await;
+                    ov = self.probe::<SegmentOverlayState>(&Query::Segments).await?;
+                }
+
+                // 3. Rotate (drag rotate handle around transformer center)
+                if tf.rotation_deg != 0
+                    && let Some(h) = ov.transformer.as_ref()
+                {
+                    let rad = (tf.rotation_deg as f64).to_radians();
+                    let rot = h
+                        .rotate
+                        .as_ref()
+                        .map(|r| (r.x, r.y))
+                        .unwrap_or((h.center.x, h.center.y + h.center.h / 2.0 + 28.0));
+                    let vx = rot.0 - h.center.x;
+                    let vy = rot.1 - h.center.y;
+                    let nx = vx * rad.cos() - vy * rad.sin();
+                    let ny = vx * rad.sin() + vy * rad.cos();
+                    self.tab
+                        .drag(rot.0, rot.1, h.center.x + nx, h.center.y + ny, 14)
+                        .await?;
+                    tokio::time::sleep(Duration::from_millis(450)).await;
+                    ov = self.probe::<SegmentOverlayState>(&Query::Segments).await?;
+                }
+
+                let confirm = ov
+                    .transformer
+                    .and_then(|t| t.done)
+                    .or_else(|| {
+                        ov.action_buttons
+                            .iter()
+                            .find(|b| {
+                                let low = b.text.to_ascii_lowercase();
+                                (low == "done" || low == "apply") && !b.disabled
+                            })
+                            .cloned()
+                    })
+                    .or(ov.generate)
+                    .ok_or_else(|| FlowError::ui_changed("Spatial transform Done button missing"))?;
+                self.submit_with_trigger(&pid, price, || async {
+                    self.click_ctl(&confirm, 400).await
+                })
+                .await
+            }
+        }
+    }
+
+    async fn edit_video_job(&self) -> Result<(FlowRefs, HashMap<String, MediaState>), FlowError> {
+        let spec = &self.job.spec;
+        let src = spec.source.as_ref().ok_or_else(|| {
+            FlowError::new(
+                "Missing source video for video edit",
+                FailureKind::Content,
+                "no_source",
+            )
+        })?;
+        let pid = self.open_edit_stage(src, false).await?;
+
+        let comp_deadline = tokio::time::Instant::now() + Duration::from_millis(self.timeouts.open_ms);
+        let c = loop {
+            self.check_cancelled()?;
+            if let Ok(comp) = self.composer(false).await {
+                break comp;
+            }
+            if tokio::time::Instant::now() > comp_deadline {
+                return Err(FlowError::ui_changed("Video direct edit prompt box missing"));
+            }
+            tokio::time::sleep(Duration::from_millis(400)).await;
+        };
+
+        // Ensure we are in Direct Edit mode (not Extend mode).
+        if c.extend {
+            let exit_js = r#"(() => {
+              const b = document.querySelector('button.extend-mode-chip');
+              if (!b) return null;
+              const r = b.getBoundingClientRect();
+              return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+            })()"#;
+            if let Ok(v) = self.tab.evaluate(exit_js).await
+                && let (Some(x), Some(y)) = (
+                    v.get("x").and_then(Value::as_f64),
+                    v.get("y").and_then(Value::as_f64),
+                )
+            {
+                self.tab.click(x, y).await?;
+                tokio::time::sleep(Duration::from_millis(600)).await;
+            }
+        }
+
+        self.hooks.stage(JobStage::Prompt, None);
+        let segs = vec![PromptSegment::Text(spec.prompt.clone())];
+        self.type_prompt(&segs, &HashMap::new(), false).await?;
+
+        self.hooks.stage(JobStage::Price, None);
+        let c_final = self.composer(false).await?;
+        let gen_btn = c_final
+            .generate
+            .as_ref()
+            .ok_or_else(|| FlowError::ui_changed("Video edit generate button missing"))?;
+        let live = self.tooltip_cost(gen_btn).await;
+        let est = estimate_credits(spec);
+        let gate = self
+            .hooks
+            .check_price(live, est, Some((est, "Video Edit")));
+        let price = match gate {
+            GateResult::Ok { price } => price,
+            GateResult::Denied { code, message } => {
+                return Err(FlowError::new(message, FailureKind::Price, code));
+            }
+        };
+
+        self.press(&pid, price, false).await
+    }
+
+    async fn extend_video_job(&self) -> Result<(FlowRefs, HashMap<String, MediaState>), FlowError> {
+        let spec = &self.job.spec;
+        let src = spec.source.as_ref().ok_or_else(|| {
+            FlowError::new(
+                "Missing source video for video extend",
+                FailureKind::Content,
+                "no_source",
+            )
+        })?;
+        let pid = self.open_edit_stage(src, false).await?;
+
+        // Enter Extend mode via timeline '+' -> 'Extend' menu item if not already in Extend mode.
+        let already_extend = self.composer(false).await.is_ok_and(|c| c.extend);
+        if !already_extend {
+            self.hooks.stage(JobStage::Settings, Some("Opening Extend mode"));
+            let tl_deadline =
+                tokio::time::Instant::now() + Duration::from_millis(self.timeouts.open_ms);
+            let add_btn = loop {
+                self.check_cancelled()?;
+                if let Ok(tl) = self.probe::<TimelineState>(&Query::Timeline).await
+                    && let Some(btn) = tl.add.filter(|b| !b.disabled)
+                {
+                    break btn;
+                }
+                if tokio::time::Instant::now() > tl_deadline {
+                    return Err(FlowError::ui_changed("Timeline add-clip (+) button missing"));
+                }
+                tokio::time::sleep(Duration::from_millis(400)).await;
+            };
+            self.click_ctl(&add_btn, 700).await?;
+
+            let menu_deadline =
+                tokio::time::Instant::now() + Duration::from_millis(self.timeouts.ui_ms);
+            let ext_item = loop {
+                self.check_cancelled()?;
+                if let Ok(items) = self.probe::<Vec<MenuItemState>>(&Query::Menu).await
+                    && let Some(item) = menu_item_extend(&items)
+                        .or_else(|| items.iter().find(|i| i.label.eq_ignore_ascii_case("Extend")))
+                {
+                    break item.clone();
+                }
+                if tokio::time::Instant::now() > menu_deadline {
+                    return Err(FlowError::ui_changed("Timeline Extend menu option missing"));
+                }
+                tokio::time::sleep(Duration::from_millis(300)).await;
+            };
+            self.click_ctl(&ext_item.ctl, 800).await?;
+        }
+
+        let ext_deadline = tokio::time::Instant::now() + Duration::from_millis(self.timeouts.ui_ms);
+        let c = loop {
+            self.check_cancelled()?;
+            if let Ok(comp) = self.composer(false).await
+                && comp.extend
+            {
+                break comp;
+            }
+            if tokio::time::Instant::now() > ext_deadline {
+                return Err(FlowError::ui_changed("Extend composer did not activate"));
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        };
+
+        // Configure extend duration (3-10s) and read live credit cost from Extend Length popover.
+        self.hooks.stage(JobStage::Settings, None);
+        let mut shown_cost: Option<i64> = None;
+        if let Some(trig) = c.trigger.as_ref() {
+            self.click_ctl(trig, 600).await?;
+            if let Ok(mut st) = self.probe::<SettingsState>(&Query::Settings).await {
+                if let (Some(want), Some(dur)) = (spec.duration_sec, st.duration.as_ref())
+                    && dur.seconds != Some(want)
+                {
+                    let set_slider_js = format!(
+                        r#"(() => {{
+                          const ov = document.querySelector('.cdk-overlay-container');
+                          const r = ov && ov.querySelector('input[type=range]');
+                          if (!r) return false;
+                          const min = Number(r.min || 3);
+                          const max = Number(r.max || 10);
+                          const clamped = Math.max(min, Math.min(max, {want}));
+                          const nativeSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+                          if (nativeSetter) nativeSetter.call(r, String(clamped));
+                          else r.value = String(clamped);
+                          r.dispatchEvent(new Event('input', {{ bubbles: true }}));
+                          r.dispatchEvent(new Event('change', {{ bubbles: true }}));
+                          return true;
+                        }})()"#
+                    );
+                    let _ = self.tab.evaluate(&set_slider_js).await;
+                    tokio::time::sleep(Duration::from_millis(450)).await;
+                    if let Ok(st2) = self.probe::<SettingsState>(&Query::Settings).await {
+                        st = st2;
+                    }
+                }
+                shown_cost = st.cost;
+            }
+            // Close settings popover by clicking trigger again (NEVER press Escape inside /edit/).
+            if let Ok(c2) = self.composer(false).await
+                && let Some(t2) = c2.trigger
+            {
+                let _ = self.click_ctl(&t2, 400).await;
+            }
+        }
+
+        self.hooks.stage(JobStage::Prompt, None);
+        let segs = vec![PromptSegment::Text(spec.prompt.clone())];
+        self.type_prompt(&segs, &HashMap::new(), false).await?;
+
+        self.hooks.stage(JobStage::Price, None);
+        let c_final = self.composer(false).await?;
+        let gen_btn = c_final
+            .generate
+            .as_ref()
+            .ok_or_else(|| FlowError::ui_changed("Extend generate button missing"))?;
+        let live = self.tooltip_cost(gen_btn).await.or(shown_cost);
+        let est = estimate_credits(spec);
+        let gate = self
+            .hooks
+            .check_price(live, est, Some((est, "Video Extend")));
+        let price = match gate {
+            GateResult::Ok { price } => price,
+            GateResult::Denied { code, message } => {
+                return Err(FlowError::new(message, FailureKind::Price, code));
+            }
+        };
+
+        self.press(&pid, price, false).await
     }
 
     async fn apply_settings(&self, spec: &JobSpec, model_menu: &str) -> Result<Option<i64>, FlowError> {
@@ -1304,6 +2258,7 @@ impl FlowDriver {
 
         if kind_of(spec.mode) == FlowKind::Image {
             self.pick_aspect(&spec.aspect).await?;
+            self.apply_nb3_image_options(spec).await;
         }
         if kind_of(spec.mode) == FlowKind::Video && is_omni(&spec.model) {
             let res = spec.resolution.as_deref().unwrap_or("360p");
@@ -1397,7 +2352,7 @@ impl FlowDriver {
                     pairs.push((e.clone(), "end"));
                 }
             }
-            JobMode::VideoIngredients | JobMode::Image => {
+            JobMode::VideoIngredients | JobMode::Image | JobMode::ImageEdit => {
                 if let Some(refs) = &spec.ref_images {
                     for r in refs {
                         pairs.push((r.clone(), "ref"));
@@ -1839,13 +2794,70 @@ impl FlowDriver {
                         } else {
                             item.url.clone()
                         };
+                        // Resolve real Flow workflow item_id from batchexecute feed if observed.
+                        let resolved_item_id = {
+                            let entries = self.feed.lock().expect("feed poisoned");
+                            entries
+                                .iter()
+                                .rev()
+                                .flat_map(|e| e.frames.iter())
+                                .flat_map(|f| extract_media(&f.data))
+                                .find(|m| m.media_id == item.media_id && m.item_id.is_some())
+                                .and_then(|m| m.item_id)
+                        };
+                        let mut final_item_id = resolved_item_id.unwrap_or_else(|| item.media_id.clone());
+                        if final_item_id == item.media_id
+                            && let Ok(p_now) = self.probe::<PageState>(&Query::Page).await
+                            && !p_now.url.contains("/edit/")
+                        {
+                            // Scroll the newly generated image tile into view & click once to read its `/edit/<item_id>`.
+                            let encoded_mid =
+                                serde_json::to_string(&item.media_id).unwrap_or_else(|_| "\"\"".into());
+                            let click_js = format!(
+                                r#"(() => {{
+                                  const img = [...document.querySelectorAll('img[data-media-id]')].find((i) => i.getAttribute('data-media-id') === {encoded_mid});
+                                  if (!img) return null;
+                                  img.scrollIntoView({{ block: 'center' }});
+                                  const r = img.getBoundingClientRect();
+                                  return {{ x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }};
+                                }})()"#
+                            );
+                            if let Ok(pos) = self.tab.evaluate(&click_js).await
+                                && let (Some(tx), Some(ty)) = (
+                                    pos.get("x").and_then(Value::as_f64),
+                                    pos.get("y").and_then(Value::as_f64),
+                                )
+                            {
+                                tokio::time::sleep(Duration::from_millis(300)).await;
+                                let _ = self.tab.click(tx, ty).await;
+                                let nav_deadline =
+                                    tokio::time::Instant::now() + Duration::from_secs(6);
+                                while tokio::time::Instant::now() < nav_deadline {
+                                    if let Ok(p2) = self.probe::<PageState>(&Query::Page).await
+                                        && let Some(eid) = p2
+                                            .url
+                                            .rsplit("/edit/")
+                                            .next()
+                                            .filter(|s| s.len() >= 36 && p2.url.contains("/edit/"))
+                                    {
+                                        final_item_id = eid[..36].to_string();
+                                        break;
+                                    }
+                                    tokio::time::sleep(Duration::from_millis(300)).await;
+                                }
+                                let _ = self
+                                    .tab
+                                    .navigate(&project_url(pid), flowdock_chrome::NAV_REPLY_MS)
+                                    .await;
+                            }
+                        }
                         let mut urls = SignedUrls::default();
                         urls.set_kind(SignedKind::Image, dl_url);
                         collected.insert(
                             item.media_id.clone(),
                             MediaState {
                                 media_id: item.media_id.clone(),
-                                item_id: Some(item.media_id.clone()),
+                                item_id: Some(final_item_id),
                                 project_id: Some(pid.to_string()),
                                 status: Some(STATUS_DONE),
                                 status_inferred: true,
@@ -2096,6 +3108,94 @@ impl FlowDriver {
                     }
                 }
                 cursor = entries.len();
+            }
+
+            // Also observe signed URLs and ready DOM media items matching tracked IDs
+            // (covers Flow Ultra edit/extend flows that push status outside batchexecute).
+            {
+                let signed = self
+                    .observed_signed
+                    .lock()
+                    .expect("observed_signed poisoned");
+                for id in &ids {
+                    if let Some((skind, url)) = signed.get(id)
+                        && *skind == kind
+                    {
+                        let mut urls = SignedUrls::default();
+                        urls.set_kind(
+                            if kind == FlowKind::Video {
+                                SignedKind::Video
+                            } else {
+                                SignedKind::Image
+                            },
+                            url.clone(),
+                        );
+                        let merged = merge_media(
+                            known.get(id),
+                            MediaState {
+                                media_id: id.clone(),
+                                item_id: None,
+                                project_id: Some(pid.to_string()),
+                                status: Some(STATUS_DONE),
+                                status_inferred: false,
+                                bytes: None,
+                                urls,
+                            },
+                        );
+                        known.insert(id.clone(), merged);
+                        last_news = tokio::time::Instant::now();
+                    }
+                }
+            }
+            if !self.tab.is_closed()
+                && let Ok(dom_items) = self.probe::<Vec<DomMediaItem>>(&Query::Media).await
+            {
+                for item in dom_items {
+                    if !ids.contains(&item.media_id) {
+                        continue;
+                    }
+                    let ready_match = (kind == FlowKind::Image && item.kind == "image" && item.ready)
+                        || (kind == FlowKind::Video && item.kind == "video" && !item.url.is_empty());
+                    if ready_match {
+                        let dl_url = if item.url.starts_with("https://flow.google.com/asb/") {
+                            item.url.clone()
+                        } else if is_asb_url(&item.url) {
+                            asb_full(
+                                &item.url,
+                                if kind == FlowKind::Video {
+                                    SignedKind::Video
+                                } else {
+                                    SignedKind::Image
+                                },
+                            )
+                        } else {
+                            item.url.clone()
+                        };
+                        let mut urls = SignedUrls::default();
+                        urls.set_kind(
+                            if kind == FlowKind::Video {
+                                SignedKind::Video
+                            } else {
+                                SignedKind::Image
+                            },
+                            dl_url,
+                        );
+                        let merged = merge_media(
+                            known.get(&item.media_id),
+                            MediaState {
+                                media_id: item.media_id.clone(),
+                                item_id: None,
+                                project_id: Some(pid.to_string()),
+                                status: Some(STATUS_DONE),
+                                status_inferred: false,
+                                bytes: None,
+                                urls,
+                            },
+                        );
+                        known.insert(item.media_id, merged);
+                        last_news = tokio::time::Instant::now();
+                    }
+                }
             }
 
             let open: Vec<&String> = ids
@@ -2551,7 +3651,12 @@ impl FlowDriver {
                 "host_refused",
             ));
         }
-        let encoded_url = serde_json::to_string(url).unwrap_or_else(|_| "\"\"".into());
+        let fetch_url = if let Some(rest) = url.strip_prefix("https://lh3.googleusercontent.com/asb/") {
+            format!("https://flow.google.com/asb/{rest}")
+        } else {
+            url.to_string()
+        };
+        let encoded_url = serde_json::to_string(&fetch_url).unwrap_or_else(|_| "\"\"".into());
         let expr = format!(
             r#"(async () => {{
               const resp = await fetch({encoded_url}, {{ credentials: 'include' }});
@@ -2707,5 +3812,199 @@ impl CharacterAct for FlowDriver {
     }
     fn assert_account(&self, s: &PageState) -> Result<(), FlowError> {
         FlowDriver::assert_account(self, s)
+    }
+}
+
+pub fn prompt_with_alpha_hint(prompt: &str, transparent_bg: Option<bool>) -> String {
+    let trimmed = prompt.trim();
+    if transparent_bg == Some(true)
+        && !trimmed.to_ascii_lowercase().contains("transparent")
+        && !trimmed.to_ascii_lowercase().contains("alpha")
+    {
+        if trimmed.is_empty() {
+            "Isolated subject on a pure transparent alpha background (RGBA PNG)".to_string()
+        } else {
+            format!("{trimmed}, isolated on a pure transparent alpha background (RGBA PNG)")
+        }
+    } else {
+        prompt.to_string()
+    }
+}
+
+pub fn pick_segment_item<'a>(
+    segments: &'a [SegmentItemState],
+    spec: &SegmentEditSpec,
+) -> Option<&'a SegmentItemState> {
+    if let Some(target_box) = &spec.target_box {
+        let tx = target_box.x_pm as f64 + target_box.w_pm as f64 / 2.0;
+        let ty = target_box.y_pm as f64 + target_box.h_pm as f64 / 2.0;
+        if let Some(hit) = segments
+            .iter()
+            .filter(|s| {
+                spec.target_label.is_empty()
+                    || s.label.eq_ignore_ascii_case(&spec.target_label)
+            })
+            .min_by(|a, b| {
+                let da = ((a.x_pm as f64 + a.w_pm as f64 / 2.0) - tx).hypot(
+                    (a.y_pm as f64 + a.h_pm as f64 / 2.0) - ty,
+                );
+                let db = ((b.x_pm as f64 + b.w_pm as f64 / 2.0) - tx).hypot(
+                    (b.y_pm as f64 + b.h_pm as f64 / 2.0) - ty,
+                );
+                da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
+            })
+        {
+            return Some(hit);
+        }
+    }
+    let want = spec.target_label.trim().to_ascii_lowercase();
+    if !want.is_empty() {
+        if let Some(exact) = segments
+            .iter()
+            .find(|s| s.label.trim().to_ascii_lowercase() == want)
+        {
+            return Some(exact);
+        }
+        if let Some(sub) = segments
+            .iter()
+            .find(|s| s.label.trim().to_ascii_lowercase().contains(&want))
+        {
+            return Some(sub);
+        }
+    }
+    segments.first()
+}
+
+/// Standalone Flow Ultra object-segmentation probe for `StudioService::inspect_image_segments`.
+pub async fn probe_image_segments(
+    tab: &TabControl,
+    src: &UpscaleSource,
+) -> Result<Vec<ImageSegmentBox>, FlowError> {
+    let want_url = edit_url(&src.project_id, &src.item_id);
+    let already_there = tab
+        .evaluate(&probe_expression(&Query::Edit))
+        .await
+        .ok()
+        .and_then(|v| serde_json::from_value::<EditViewState>(v).ok())
+        .is_some_and(|e| e.url.contains(&src.item_id) && (e.image_editor || e.stage_edit_pill.is_some()));
+    if !already_there {
+        tab.navigate(&want_url, flowdock_chrome::NAV_REPLY_MS)
+            .await?;
+        let ready_deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        while tokio::time::Instant::now() < ready_deadline {
+            if let Ok(v) = tab.evaluate(&probe_expression(&Query::Edit)).await
+                && let Ok(e) = serde_json::from_value::<EditViewState>(v)
+                && (e.image_editor || e.stage_edit_pill.is_some())
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(400)).await;
+        }
+    }
+
+    let initial_val = tab.evaluate(&probe_expression(&Query::Segments)).await?;
+    let initial: SegmentOverlayState = serde_json::from_value(initial_val)
+        .map_err(|e| FlowError::ui_changed(&format!("segments probe decode failed: {e}")))?;
+    if initial.segments.is_empty() {
+        let btn = initial
+            .select_tool
+            .filter(|b| !b.disabled)
+            .ok_or_else(|| FlowError::ui_changed("Select tool button missing on image stage"))?;
+        tab.click(btn.x, btn.y).await?;
+        tokio::time::sleep(Duration::from_millis(900)).await;
+    }
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(22);
+    let mut nudged = false;
+    loop {
+        if let Ok(val) = tab.evaluate(&probe_expression(&Query::Segments)).await
+            && let Ok(ov) = serde_json::from_value::<SegmentOverlayState>(val)
+        {
+            if !ov.segments.is_empty() {
+                return Ok(ov
+                    .segments
+                    .into_iter()
+                    .map(|s| ImageSegmentBox {
+                        id: s.id,
+                        label: s.label,
+                        x_pm: s.x_pm,
+                        y_pm: s.y_pm,
+                        w_pm: s.w_pm,
+                        h_pm: s.h_pm,
+                    })
+                    .collect());
+            }
+            if !nudged
+                && tokio::time::Instant::now() + Duration::from_secs(8) > deadline
+                && let Some(st) = ov.stage
+            {
+                nudged = true;
+                let _ = tab.hover(st.x + st.w / 2.0, st.y + st.h / 2.0).await;
+            }
+        }
+        if tokio::time::Instant::now() > deadline {
+            return Ok(Vec::new());
+        }
+        tokio::time::sleep(Duration::from_millis(450)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nb3_helpers_handle_variants_alpha_and_segment_matching() {
+        assert_eq!(variant_suffix(OutputVariant::K2), "-2k");
+        assert_eq!(variant_suffix(OutputVariant::K4), "-4k");
+        assert_eq!(variant_suffix(OutputVariant::K8), "-8k");
+        assert_eq!(variant_suffix(OutputVariant::Transparent), "-alpha");
+        assert_eq!(variant_suffix(OutputVariant::Layer), "-layer");
+        assert_eq!(variant_suffix(OutputVariant::Removed), "-clean");
+        assert_eq!(variant_suffix(OutputVariant::Recolored), "-color");
+        assert_eq!(variant_suffix(OutputVariant::Transformed), "-move");
+
+        assert!(prompt_with_alpha_hint("wooden mug", Some(true)).contains("transparent alpha"));
+        assert_eq!(
+            prompt_with_alpha_hint("wooden mug with transparent background", Some(true)),
+            "wooden mug with transparent background"
+        );
+
+        let items = vec![
+            SegmentItemState {
+                id: "seg-0".into(),
+                label: "Sky".into(),
+                x: 500.0,
+                y: 120.0,
+                w: 800.0,
+                h: 240.0,
+                x_pm: 0,
+                y_pm: 0,
+                w_pm: 1000,
+                h_pm: 350,
+                selected: false,
+            },
+            SegmentItemState {
+                id: "seg-1".into(),
+                label: "Cabin".into(),
+                x: 420.0,
+                y: 480.0,
+                w: 220.0,
+                h: 210.0,
+                x_pm: 320,
+                y_pm: 450,
+                w_pm: 260,
+                h_pm: 300,
+                selected: false,
+            },
+        ];
+        let spec = SegmentEditSpec {
+            action: SegmentAction::Recolor,
+            target_label: "cabin".into(),
+            target_box: None,
+            color_hex: Some("#10B981".into()),
+            transform: None,
+        };
+        assert_eq!(pick_segment_item(&items, &spec).unwrap().id, "seg-1");
     }
 }

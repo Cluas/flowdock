@@ -15,14 +15,18 @@ import { Button, Progress } from "nsh/base";
 import {
   estimateJobCredits,
   IMAGE_ASPECTS,
+  IMAGE_ASPECTS_EXTRA,
   kindOfMode,
   MODELS,
+  THINKING_LEVELS,
   VIDEO_ASPECTS,
   type AssetRecord,
   type FlowDockBridge,
   type Job,
   type JobMode,
+  type ThinkingLevel,
 } from "../bridge";
+import { t, type I18nKey } from "../i18n";
 import { Icon } from "./icons";
 import {
   ActionButton,
@@ -42,14 +46,17 @@ import {
 } from "./primitives";
 import { SMOOTH_TRANSITION, STUDIO, TABULAR_NUMS } from "./theme";
 
-type ComposerMode = "image" | "video_text" | "video_frames" | "video_ingredients";
+type ComposerMode = "image" | "image_edit" | "video_text" | "video_frames" | "video_ingredients";
 
-const MODE_OPTIONS: readonly ChipOption<ComposerMode>[] = [
-  { value: "image", label: "Image", icon: "image", testID: "studio-mode-image" },
-  { value: "video_text", label: "Text to Video", icon: "video", testID: "studio-mode-video-text" },
-  { value: "video_frames", label: "Frames to Video", icon: "frames", testID: "studio-mode-video-frames" },
-  { value: "video_ingredients", label: "Ingredients", icon: "layers", testID: "studio-mode-video-ingredients" },
-];
+function modeOptions(): ChipOption<ComposerMode>[] {
+  return [
+    { value: "image", label: t("mode.image"), icon: "image", testID: "studio-mode-image" },
+    { value: "image_edit", label: t("mode.image_edit"), icon: "edit", testID: "studio-mode-image-edit" },
+    { value: "video_text", label: t("mode.video_text"), icon: "video", testID: "studio-mode-video-text" },
+    { value: "video_frames", label: t("mode.video_frames"), icon: "frames", testID: "studio-mode-video-frames" },
+    { value: "video_ingredients", label: t("mode.video_ingredients"), icon: "layers", testID: "studio-mode-video-ingredients" },
+  ];
+}
 
 const COUNT_OPTIONS: readonly ChipOption<string>[] = [
   { value: "1", label: "1x" },
@@ -58,10 +65,12 @@ const COUNT_OPTIONS: readonly ChipOption<string>[] = [
   { value: "4", label: "4x" },
 ];
 
-const DISTRIBUTE_OPTIONS: readonly ChipOption<"pool" | "each">[] = [
-  { value: "pool", label: "Auto Pool" },
-  { value: "each", label: "Every Profile" },
-];
+function distributeOptions(): ChipOption<"pool" | "each">[] {
+  return [
+    { value: "pool", label: t("studio.autoPool") },
+    { value: "each", label: t("studio.everyAccount") },
+  ];
+}
 
 const STARTER_PROMPTS: readonly { label: string; text: string }[] = [
   {
@@ -96,6 +105,7 @@ function jobStatusTone(status: Job["status"]): PillTone {
 function composerModeFromJob(jobMode: JobMode): ComposerMode {
   if (
     jobMode === "image" ||
+    jobMode === "image_edit" ||
     jobMode === "video_text" ||
     jobMode === "video_frames" ||
     jobMode === "video_ingredients"
@@ -188,11 +198,15 @@ export function StudioScreen(props: {
   bridge: FlowDockBridge;
   onNavigate: (s: ScreenId) => void;
   draft?: () => StudioDraft | null;
+  onInspectOutput?: (outputId: string, openEdit?: boolean) => void;
 }) {
   const mode = signal<ComposerMode>("image");
-  const model = signal<string>("nano-banana-2.1");
+  const model = signal<string>("nano-banana-3");
   const aspect = signal<string>("16:9");
-  const resolution = signal<string>("360p");
+  const showAllAspects = signal<boolean>(false);
+  const resolution = signal<string>("1k");
+  const thinkingLevel = signal<ThinkingLevel>("medium");
+  const transparentBg = signal<boolean>(false);
   const durationSec = signal<number>(10);
   const count = signal<number>(1);
   const prompt = signal<string>("");
@@ -218,8 +232,14 @@ export function StudioScreen(props: {
   );
 
   const aspectOptions = computed<ChipOption<string>[]>(() => {
-    const list = kindOfMode(mode()) === "image" ? IMAGE_ASPECTS : VIDEO_ASPECTS;
-    return list.map((a) => ({ value: a, label: a }));
+    if (kindOfMode(mode()) !== "image") {
+      return VIDEO_ASPECTS.map((a) => ({ value: a, label: a }));
+    }
+    const base: readonly string[] = showAllAspects()
+      ? [...IMAGE_ASPECTS, ...IMAGE_ASPECTS_EXTRA]
+      : IMAGE_ASPECTS;
+    const list = base.includes(aspect()) ? base : [...base, aspect()];
+    return list.map((a) => ({ value: a, label: a, testID: `studio-aspect-${a.replace(":", "x")}` }));
   });
 
   const modelOptions = computed<ChipOption<string>[]>(() =>
@@ -231,7 +251,11 @@ export function StudioScreen(props: {
   );
 
   const resolutionOptions = computed<ChipOption<string>[]>(() =>
-    activeModel().resolutions.map((r) => ({ value: r, label: r })),
+    activeModel().resolutions.map((r) => ({
+      value: r,
+      label: r.toUpperCase(),
+      testID: `studio-res-${r}`,
+    })),
   );
 
   const durationOptions = computed<ChipOption<string>[]>(() =>
@@ -257,6 +281,7 @@ export function StudioScreen(props: {
     const manual = refsManualExpanded();
     if (manual !== null) return manual;
     return (
+      mode() === "image_edit" ||
       mode() === "video_frames" ||
       mode() === "video_ingredients" ||
       attachedCount() > 0
@@ -295,9 +320,10 @@ export function StudioScreen(props: {
       if (first.resolutions.length > 0) resolution.set(first.resolutions[0]);
       if (first.defaultDuration) durationSec.set(first.defaultDuration);
     }
-    const aspects = k === "image" ? IMAGE_ASPECTS : VIDEO_ASPECTS;
-    if (!(aspects as readonly string[]).includes(aspect())) {
-      aspect.set(aspects[0]);
+    const validAspects: readonly string[] =
+      k === "image" ? [...IMAGE_ASPECTS, ...IMAGE_ASPECTS_EXTRA] : VIDEO_ASPECTS;
+    if (!validAspects.includes(aspect())) {
+      aspect.set(validAspects[0]);
     }
   };
 
@@ -320,9 +346,16 @@ export function StudioScreen(props: {
     if (MODELS.some((m) => m.id === job.spec.model)) {
       handleModelChange(job.spec.model);
     }
-    if (job.spec.aspect) aspect.set(job.spec.aspect);
+    if (job.spec.aspect) {
+      aspect.set(job.spec.aspect);
+      if ((IMAGE_ASPECTS_EXTRA as readonly string[]).includes(job.spec.aspect)) {
+        showAllAspects.set(true);
+      }
+    }
     if (job.spec.count >= 1 && job.spec.count <= 4) count.set(job.spec.count);
     if (job.spec.resolution) resolution.set(job.spec.resolution);
+    if (job.spec.thinkingLevel) thinkingLevel.set(job.spec.thinkingLevel);
+    if (job.spec.transparentBg != null) transparentBg.set(Boolean(job.spec.transparentBg));
     if (job.spec.durationSec) durationSec.set(job.spec.durationSec);
     prompt.set(job.spec.prompt);
     props.bridge.notify("info", "Loaded turn into Composer.");
@@ -395,11 +428,15 @@ export function StudioScreen(props: {
     }
     const pids = selectedProfileIds();
     if (pids.length === 0) {
-      props.bridge.notify("error", "Create at least one profile before enqueuing jobs.");
+      props.bridge.notify("error", "Connect at least one account before generating.");
       return;
     }
     const m = activeModel();
     const jobMode: JobMode = mode();
+    if (jobMode === "image_edit" && refAssets().length === 0) {
+      props.bridge.notify("error", "Pick a local image to edit first.");
+      return;
+    }
     try {
       const created = await props.bridge.addJobs({
         mode: jobMode,
@@ -413,6 +450,8 @@ export function StudioScreen(props: {
         refImages: refAssets().length > 0 ? refAssets().map((a) => a.token) : null,
         characters: selectedCharIds().length > 0 ? selectedCharIds() : null,
         editVideo: null,
+        thinkingLevel: m.id === "nano-banana-3" ? thinkingLevel() : null,
+        transparentBg: kindOfMode(jobMode) === "image" && transparentBg() ? true : null,
         prompts: lines,
         profileIds: pids,
         distribute: distribute(),
@@ -492,7 +531,7 @@ export function StudioScreen(props: {
           >
             <ChipGroup
               variant="segmented"
-              options={MODE_OPTIONS}
+              options={modeOptions()}
               value={mode()}
               onChange={handleModeChange}
             />
@@ -501,8 +540,8 @@ export function StudioScreen(props: {
               dot
               label={
                 creditEstimate() === 0
-                  ? "Est. 0 credits"
-                  : `Est. ${creditEstimate()} credits`
+                  ? t("studio.estCreditsFree")
+                  : t("studio.estCredits", { n: creditEstimate() })
               }
               tone={creditEstimate() > 0 ? "accent" : "success"}
             />
@@ -514,7 +553,11 @@ export function StudioScreen(props: {
               testID="studio-prompt-input"
               value={prompt()}
               onChange={(v) => prompt.set(v)}
-              placeholder="Describe the scene, lighting, camera motion, or mood for Google Flow…"
+              placeholder={
+                mode() === "image_edit"
+                  ? t("studio.promptEditPlaceholder")
+                  : t("studio.promptPlaceholder")
+              }
               multiline
               minHeight={88}
               fontSize={14}
@@ -544,15 +587,15 @@ export function StudioScreen(props: {
                   }}
                 >
                   {promptLines().length === 0
-                    ? "One prompt per line for batch · # to comment"
+                    ? t("studio.batchHint")
                     : promptLines().length === 1
-                      ? "1 prompt"
-                      : `${promptLines().length} prompts · batch mode`}
+                      ? t("studio.onePrompt")
+                      : t("studio.batchCount", { n: promptLines().length })}
                 </Text>
 
                 <If when={prompt().trim().length > 0}>
                   <ActionButton
-                    label="Clear"
+                    label={t("common.clear")}
                     size="xs"
                     variant="ghost"
                     onPress={() => prompt.set("")}
@@ -562,7 +605,7 @@ export function StudioScreen(props: {
 
               <If when={filteredJobs().length === 0 && prompt().trim().length === 0}>
                 <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
-                  <Text style={{ fontSize: 11, color: STUDIO.textTertiary }}>Try:</Text>
+                  <Text style={{ fontSize: 11, color: STUDIO.textTertiary }}>{t("studio.try")}</Text>
                   <Each of={STARTER_PROMPTS} key={(s) => s.label}>
                     {(starter) => (
                       <Button
@@ -607,7 +650,7 @@ export function StudioScreen(props: {
           <View style={{ gap: 12 }}>
             {/* Row 1: Model */}
             <Field
-              label="Model"
+              label={t("common.model")}
               right={
                 <Text style={{ fontSize: 11, color: STUDIO.textTertiary }}>
                   {activeModel().blurb}
@@ -621,9 +664,22 @@ export function StudioScreen(props: {
               />
             </Field>
 
-            {/* Row 2: Aspect Ratio + Outputs + Resolution + Duration */}
+            {/* Row 2: Aspect Ratio + Outputs + Resolution + NB3 Thinking/Alpha + Duration */}
             <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 18 }}>
-              <Field label="Aspect Ratio">
+              <Field
+                label={t("common.aspectRatio")}
+                right={
+                  kindOfMode(mode()) === "image" ? (
+                    <ActionButton
+                      testID="studio-aspects-toggle"
+                      label={showAllAspects() ? t("studio.compactRatios") : t("studio.all14Ratios")}
+                      size="xs"
+                      variant="ghost"
+                      onPress={() => showAllAspects.set(!showAllAspects())}
+                    />
+                  ) : undefined
+                }
+              >
                 <ChipGroup
                   options={aspectOptions()}
                   value={aspect()}
@@ -631,7 +687,7 @@ export function StudioScreen(props: {
                 />
               </Field>
 
-              <Field label="Outputs">
+              <Field label={t("common.outputs")}>
                 <ChipGroup
                   options={COUNT_OPTIONS}
                   value={String(count())}
@@ -640,7 +696,7 @@ export function StudioScreen(props: {
               </Field>
 
               <If when={resolutionOptions().length > 0}>
-                <Field label="Resolution">
+                <Field label={t("common.resolution")}>
                   <ChipGroup
                     options={resolutionOptions()}
                     value={resolution()}
@@ -649,8 +705,61 @@ export function StudioScreen(props: {
                 </Field>
               </If>
 
+              <If when={activeModel().id === "nano-banana-3"}>
+                <Field label={t("studio.thinking")}>
+                  <ChipGroup
+                    options={THINKING_LEVELS.map((lv) => ({
+                      value: lv.id,
+                      label: t(`studio.thinking.${lv.id}` as I18nKey),
+                      testID: `studio-thinking-${lv.id}`,
+                    }))}
+                    value={thinkingLevel()}
+                    onChange={(v) => thinkingLevel.set(v)}
+                  />
+                </Field>
+              </If>
+
+              <If when={kindOfMode(mode()) === "image"}>
+                <Field label={t("studio.transparency")}>
+                  <Button
+                    testID="studio-alpha-toggle"
+                    onPress={() => transparentBg.set(!transparentBg())}
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 6,
+                      height: 30,
+                      paddingHorizontal: 11,
+                      borderRadius: 8,
+                      borderCurve: "continuous",
+                      backgroundColor: transparentBg() ? STUDIO.accentTintBg : STUDIO.inputBg,
+                      borderWidth: 1,
+                      borderColor: transparentBg() ? STUDIO.borderAccent : STUDIO.border,
+                      cursor: "pointer",
+                      ...SMOOTH_TRANSITION,
+                    }}
+                    hoverStyle={{ borderColor: STUDIO.borderStrong }}
+                  >
+                    <Icon
+                      name="layers"
+                      size={12}
+                      color={transparentBg() ? STUDIO.accentBright : STUDIO.textTertiary}
+                    />
+                    <Text
+                      style={{
+                        fontSize: 12,
+                        fontWeight: transparentBg() ? "600" : "500",
+                        color: transparentBg() ? STUDIO.accentSoftText : STUDIO.textSecondary,
+                      }}
+                    >
+                      {transparentBg() ? t("studio.alphaOn") : t("studio.alphaOff")}
+                    </Text>
+                  </Button>
+                </Field>
+              </If>
+
               <If when={durationOptions().length > 0}>
-                <Field label="Duration">
+                <Field label={t("common.duration")}>
                   <ChipGroup
                     options={durationOptions()}
                     value={String(durationSec())}
@@ -700,19 +809,24 @@ export function StudioScreen(props: {
                     color: STUDIO.textSecondary,
                   }}
                 >
-                  References & Cast
+                  {t("studio.refsCast")}
                 </Text>
                 <If when={attachedCount() > 0}>
-                  <Pill label={`${attachedCount()} attached`} tone="accent" />
+                  <Pill label={t("studio.attached", { n: attachedCount() })} tone="accent" />
+                </If>
+                <If when={attachedCount() === 0 && mode() === "image_edit"}>
+                  <Text style={{ fontSize: 11, color: STUDIO.textTertiary }}>
+                    {t("studio.hintEditImage")}
+                  </Text>
                 </If>
                 <If when={attachedCount() === 0 && mode() === "video_frames"}>
                   <Text style={{ fontSize: 11, color: STUDIO.textTertiary }}>
-                    Attach start / end keyframes
+                    {t("studio.hintFrames")}
                   </Text>
                 </If>
                 <If when={attachedCount() === 0 && mode() === "video_ingredients"}>
                   <Text style={{ fontSize: 11, color: STUDIO.textTertiary }}>
-                    Stage ingredient assets or characters
+                    {t("studio.hintIngredients")}
                   </Text>
                 </If>
               </View>
@@ -735,7 +849,7 @@ export function StudioScreen(props: {
                   }}
                 >
                   <ActionButton
-                    label="Pick Images"
+                    label={t("studio.pickImages")}
                     icon="image"
                     size="sm"
                     variant="secondary"
@@ -943,7 +1057,7 @@ export function StudioScreen(props: {
                     ...TABULAR_NUMS,
                   }}
                 >
-                  All Profiles ({props.bridge.snapshot().profiles.length})
+                  {t("studio.allAccounts", { n: props.bridge.snapshot().profiles.length })}
                 </Text>
               </Button>
 
@@ -1014,7 +1128,7 @@ export function StudioScreen(props: {
 
               <If when={props.bridge.snapshot().profiles.length === 0}>
                 <ActionButton
-                  label="Add Profile"
+                  label="Add Account"
                   icon="plus"
                   size="xs"
                   variant="subtle"
@@ -1025,7 +1139,7 @@ export function StudioScreen(props: {
               <If when={targetProfile() === "all" && props.bridge.snapshot().profiles.length > 1}>
                 <ChipGroup
                   variant="segmented"
-                  options={DISTRIBUTE_OPTIONS}
+                  options={distributeOptions()}
                   value={distribute()}
                   onChange={(v) => distribute.set(v)}
                 />
@@ -1040,8 +1154,8 @@ export function StudioScreen(props: {
               shortcut="⌘↩"
               label={
                 creditEstimate() > 0
-                  ? `Generate · ${creditEstimate()} cr`
-                  : "Generate"
+                  ? `${t("studio.generate")} · ${creditEstimate()} ${t("common.cr")}`
+                  : t("studio.generate")
               }
               loading={props.bridge.busy() === "jobs:add"}
               onPress={() => void submitPrompt()}
@@ -1068,7 +1182,7 @@ export function StudioScreen(props: {
                   color: STUDIO.textPrimary,
                 }}
               >
-                Turn History
+                {t("studio.turnHistory")}
               </Text>
               <Pill label={String(filteredJobs().length)} tone="neutral" />
             </View>
@@ -1078,7 +1192,7 @@ export function StudioScreen(props: {
                 testID="studio-history-search"
                 value={search()}
                 onChange={(v) => search.set(v)}
-                placeholder="Filter prompts or models…"
+                placeholder={t("studio.filterTurns")}
                 minHeight={32}
                 fontSize={12.5}
               />
@@ -1090,8 +1204,8 @@ export function StudioScreen(props: {
             else={
               <EmptyState
                 icon="studio"
-                title="No generations yet"
-                description="Choose a starter prompt above or describe your scene, then click Generate to start a Google Flow turn."
+                title={t("studio.noTurnsTitle")}
+                description={t("studio.noTurnsDesc")}
               />
             }
           >
@@ -1375,6 +1489,15 @@ export function StudioScreen(props: {
                                     alignItems: "center",
                                   }}
                                 >
+                                  <If when={props.onInspectOutput}>
+                                    <ActionButton
+                                      label={out().kind === "video" ? "Edit / Extend" : "Edit"}
+                                      icon="edit"
+                                      size="xs"
+                                      variant="subtle"
+                                      onPress={() => props.onInspectOutput?.(out().id, true)}
+                                    />
+                                  </If>
                                   <ActionButton
                                     label="Finder"
                                     icon="folder"
@@ -1386,7 +1509,7 @@ export function StudioScreen(props: {
                                     <ActionButton
                                       label="Upscale"
                                       size="xs"
-                                      variant="subtle"
+                                      variant="ghost"
                                       onPress={() =>
                                         void props.bridge.upscaleOutput(job().id, out().index)
                                       }

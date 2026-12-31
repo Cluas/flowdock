@@ -846,6 +846,10 @@ mod tests {
             source: None,
             upscale_to: None,
             edit_video: None,
+            thinking_level: None,
+            image_upscale_to: None,
+            transparent_bg: None,
+            segment_edit: None,
         }
     }
 

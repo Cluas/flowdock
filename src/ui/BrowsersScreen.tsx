@@ -1,6 +1,7 @@
 import { computed, effect, Image, Scroll, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import type { FlowDockBridge, FrameSnapshot, Profile } from "../bridge";
+import { t } from "../i18n";
 import { Icon } from "./icons";
 import {
   ActionButton,
@@ -28,11 +29,11 @@ function controlModeLabel(mode: Profile["chrome"]["controlMode"]): string {
 function controlModeBannerLabel(mode: Profile["chrome"]["controlMode"]): string {
   switch (mode) {
     case "needs_human":
-      return "Needs Human";
+      return t("browsers.needsHuman");
     case "human_takeover":
-      return "Human Takeover";
+      return t("browsers.humanTakeover");
     default:
-      return "Agent Managed";
+      return t("browsers.agentManaged");
   }
 }
 
@@ -61,17 +62,17 @@ function sessionTone(state: Profile["session"]["state"]): PillTone {
 function sessionLabel(state: Profile["session"]["state"]): string {
   switch (state) {
     case "signed_in":
-      return "Signed In";
+      return t("profiles.signedIn");
     case "signed_out":
-      return "Signed Out";
+      return t("profiles.signedOut");
     default:
-      return "Unchecked";
+      return t("profiles.unchecked");
   }
 }
 
 function engineBadgeLabel(p: Profile): string {
   if (p.chrome.mode === "plain") return "Sign-In";
-  return p.chrome.engine === "cef" ? "CEF" : "Headless";
+  return p.chrome.engine === "cef" ? "Embedded" : "Headless";
 }
 
 export function BrowsersScreen(props: {
@@ -262,7 +263,7 @@ export function BrowsersScreen(props: {
     await props.bridge.startChrome(profileId, "plain", "https://flow.google.com/");
     props.bridge.notify(
       "ok",
-      "Opened plain Chrome window for Google Sign-In. Sign in there, then close it or click Check Session.",
+      "Opened interactive sign-in window. Complete verification there, then close it or click Check Session.",
     );
   };
 
@@ -292,11 +293,11 @@ export function BrowsersScreen(props: {
                 <View style={{ width: "100%", maxWidth: 520 }}>
                   <EmptyState
                     icon="browsers"
-                    title="No profiles configured"
-                    description="Add a browser profile first to launch an embedded session, inspect Google Flow tabs, or intervene with Human Takeover."
+                    title={t("browsers.noAccountsTitle")}
+                    description={t("browsers.noAccountsDesc")}
                     action={
                       <ActionButton
-                        label="Add Profile"
+                        label={t("browsers.addAccount")}
                         icon="plus"
                         variant="primary"
                         size="sm"
@@ -346,15 +347,15 @@ export function BrowsersScreen(props: {
                           color: STUDIO.textPrimary,
                         }}
                       >
-                        Quick Launchpad
+                        Engine Diagnostics
                       </Text>
                       <Text style={{ fontSize: 12, color: STUDIO.textSecondary }}>
-                        Start any profile directly to stream its live viewport or sign into Google Flow.
+                        Normally invisible during studio creation. Open a session here only to sign in, resolve verification challenges, or troubleshoot.
                       </Text>
                     </View>
                   </View>
                   <ActionButton
-                    label="Manage Profiles"
+                    label="Manage Accounts"
                     size="xs"
                     variant="ghost"
                     onPress={() => props.onNavigate("profiles")}
@@ -430,7 +431,7 @@ export function BrowsersScreen(props: {
 
                           <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}>
                             <ActionButton
-                              label={signedIn() ? "Launch Browser" : "Sign In with Chrome"}
+                              label={signedIn() ? "Inspect Session" : "Sign In"}
                               icon={signedIn() ? "play" : "user"}
                               size="sm"
                               variant={signedIn() ? "secondary" : "primary"}
@@ -710,10 +711,10 @@ export function BrowsersScreen(props: {
                             <Pill
                               label={
                                 prof().chrome.engine === "cef"
-                                  ? "CEF Embedded"
+                                  ? "Embedded Engine"
                                   : prof().chrome.mode === "plain"
-                                    ? "Plain Sign-In"
-                                    : "Headless Chrome"
+                                    ? "Interactive Sign-In"
+                                    : "Headless Engine"
                               }
                               tone="neutral"
                             />
@@ -807,7 +808,7 @@ export function BrowsersScreen(props: {
                               Google blocks sign-in inside embedded / CDP-controlled browsers
                             </Text>
                             <Text style={{ fontSize: 11.5, color: STUDIO.textSecondary }}>
-                              Switch to a plain Chrome window (no debug flags) to sign into Google safely, then close it or check session.
+                              Switch to an interactive sign-in window to complete account verification safely, then close it or check session.
                             </Text>
                           </View>
                         </View>
@@ -1254,7 +1255,7 @@ export function BrowsersScreen(props: {
                               color: STUDIO.textPrimary,
                             }}
                           >
-                            Plain Chrome Sign-In Window Open
+                            Interactive Sign-In Window Open
                           </Text>
                           <Text
                             style={{
@@ -1265,7 +1266,7 @@ export function BrowsersScreen(props: {
                               lineHeight: 19,
                             }}
                           >
-                            Complete Google Sign-In in the external Chrome window (launched without debug flags so Google accepts login). When done, close it below to verify your Flow session.
+                            Complete account sign-in in the interactive window. When finished, close it below to verify your session and resume studio rendering.
                           </Text>
                           <View style={{ flexDirection: "row", gap: 10, marginTop: 4 }}>
                             <ActionButton

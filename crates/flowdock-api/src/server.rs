@@ -1,6 +1,6 @@
 use crate::keys::{bearer_key, hash_api_key, RateLimiter};
 use crate::links::{has_link_query, LinkSigner, LinkVerifyError};
-use crate::mcp::handle_mcp;
+use crate::mcp::{handle_mcp, handle_mcp_sse};
 use crate::oauth::{
     bearer_access, is_oauth_path, oauth_authorize_get, oauth_authorize_post, oauth_register,
     oauth_revoke, oauth_token, options_cors, well_known_auth_server, well_known_protected_resource,
@@ -10,9 +10,10 @@ use crate::openapi::open_api_document;
 use crate::ops::{ApiKeyRecord, ApiOps, AuditEntry, Caller, TransportKind};
 use crate::problem::ApiProblem;
 use crate::rest::{
-    cancel_job, edit_output, extend_output, get_characters, get_job, get_models,
-    get_output_content, get_status, get_voices, list_jobs, patch_character, post_character,
-    post_job, post_reference, upscale_output, wait_job, RequestCtx, RestState,
+    cancel_job, edit_output, extend_output, get_characters, get_events, get_job, get_models,
+    get_output_content, get_output_segments, get_status, get_voices, list_jobs, patch_character,
+    post_character, post_job, post_output_layer, post_reference, upscale_output, wait_job,
+    RequestCtx, RestState,
 };
 use axum::body::Body;
 use axum::extract::State;
@@ -166,6 +167,7 @@ impl ApiController {
             .route("/v1/health", get(health_handler))
             .route("/v1/openapi.json", get(openapi_handler))
             .route("/v1/status", get(get_status))
+            .route("/v1/events", get(get_events))
             .route("/v1/models", get(get_models))
             .route("/v1/voices", get(get_voices))
             .route("/v1/characters", get(get_characters).post(post_character))
@@ -178,8 +180,10 @@ impl ApiController {
             .route("/v1/outputs/{id}/extend", post(extend_output))
             .route("/v1/outputs/{id}/edit", post(edit_output))
             .route("/v1/outputs/{id}/upscale", post(upscale_output))
+            .route("/v1/outputs/{id}/segments", get(get_output_segments))
+            .route("/v1/outputs/{id}/layer", post(post_output_layer))
             .route("/v1/outputs/{id}/content", get(get_output_content).head(get_output_content))
-            .route("/mcp", post(handle_mcp))
+            .route("/mcp", post(handle_mcp).get(handle_mcp_sse))
             .with_state(rest_state);
 
         if via == ListenerKind::Remote {

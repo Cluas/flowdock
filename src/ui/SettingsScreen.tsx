@@ -5,11 +5,13 @@ import type {
   ApiScope,
   BrowserEngine,
   FlowDockBridge,
+  Locale,
   NewApiKeyResult,
   RemoteMode,
   Settings,
   WaitMode,
 } from "../bridge";
+import { LOCALE_OPTIONS, localeSignal, t } from "../i18n";
 import { Icon, type IconName } from "./icons";
 import {
   ActionButton,
@@ -25,23 +27,29 @@ import {
 } from "./primitives";
 import { MONO_TEXT, SMOOTH_TRANSITION, STUDIO, TABULAR_NUMS } from "./theme";
 
-const BROWSER_ENGINE_OPTIONS: readonly ChipOption<BrowserEngine>[] = [
-  { value: "auto", label: "Auto (Prefer Embedded CEF)", testID: "settings-engine-auto" },
-  { value: "cef", label: "Embedded CEF", testID: "settings-engine-cef" },
-  { value: "chrome", label: "System Chrome", testID: "settings-engine-chrome" },
-];
+function browserEngineOptions(): ChipOption<BrowserEngine>[] {
+  return [
+    { value: "auto", label: t("settings.engineAuto"), testID: "settings-engine-auto" },
+    { value: "cef", label: t("settings.engineCef"), testID: "settings-engine-cef" },
+    { value: "chrome", label: t("settings.engineChrome"), testID: "settings-engine-chrome" },
+  ];
+}
 
-const WAIT_MODE_OPTIONS: readonly ChipOption<WaitMode>[] = [
-  { value: "full", label: "Full (Keep Chrome Open)", testID: "settings-wait-full" },
-  { value: "light", label: "LightWatch (HTTP Poll)", testID: "settings-wait-light" },
-  { value: "closed", label: "Closed (Reclaim Chrome)", testID: "settings-wait-closed" },
-];
+function waitModeOptions(): ChipOption<WaitMode>[] {
+  return [
+    { value: "full", label: t("settings.waitFull"), testID: "settings-wait-full" },
+    { value: "light", label: t("settings.waitLight"), testID: "settings-wait-light" },
+    { value: "closed", label: t("settings.waitClosed"), testID: "settings-wait-closed" },
+  ];
+}
 
-const REMOTE_MODE_OPTIONS: readonly ChipOption<RemoteMode>[] = [
-  { value: "off", label: "Off" },
-  { value: "quick", label: "Quick Tunnel" },
-  { value: "named", label: "Named Tunnel" },
-];
+function remoteModeOptions(): ChipOption<RemoteMode>[] {
+  return [
+    { value: "off", label: t("settings.remoteOff") },
+    { value: "quick", label: t("settings.remoteQuick") },
+    { value: "named", label: t("settings.remoteNamed") },
+  ];
+}
 
 const ALL_SCOPES: readonly ApiScope[] = ["read", "generate", "characters"];
 
@@ -271,10 +279,22 @@ export function SettingsScreen(props: { bridge: FlowDockBridge }) {
     );
   });
 
+  const changeLanguage = async (nextLang: Locale) => {
+    localeSignal.set(nextLang);
+    const cur = props.bridge.snapshot().settings;
+    try {
+      await props.bridge.updateSettings({ ...cur, language: nextLang });
+      props.bridge.notify("ok", t("settings.langSaved"));
+    } catch {
+      // handled
+    }
+  };
+
   const saveGeneralSettings = async () => {
     const cur = props.bridge.snapshot().settings;
     const next: Settings = {
       ...cur,
+      language: localeSignal(),
       browserEngine: browserEngine(),
       chromePath: chromePath().trim() || null,
       chromeIdleMin: Math.max(0, Number.parseInt(chromeIdleMin(), 10) || 0),
@@ -292,7 +312,7 @@ export function SettingsScreen(props: { bridge: FlowDockBridge }) {
     };
     try {
       await props.bridge.updateSettings(next);
-      props.bridge.notify("ok", "Settings saved");
+      props.bridge.notify("ok", t("settings.saved"));
     } catch {
       // handled
     }
@@ -405,7 +425,7 @@ export function SettingsScreen(props: { bridge: FlowDockBridge }) {
       >
         <View style={{ flexDirection: "row", alignItems: "center", gap: 10, flex: 1, minWidth: 0 }}>
           <Text style={{ fontSize: 12.5, color: STUDIO.textSecondary, numberOfLines: 1 }}>
-            Browser runtime, LightWatch polling, credit safety caps, and Local API / MCP access.
+            Background render engine, LightWatch polling, credit safety caps, and Local API / MCP access.
           </Text>
           <If when={isDirty()}>
             <Pill label="Unsaved changes" tone="warn" dot />
@@ -413,7 +433,7 @@ export function SettingsScreen(props: { bridge: FlowDockBridge }) {
         </View>
         <ActionButton
           testID="settings-save-btn"
-          label={isDirty() ? "Save Changes" : "Save Settings"}
+          label={t("settings.saveChanges")}
           icon="check"
           size="sm"
           variant={isDirty() ? "primary" : "secondary"}
@@ -423,19 +443,34 @@ export function SettingsScreen(props: { bridge: FlowDockBridge }) {
       </View>
 
       <Scroll style={{ flex: 1 }} contentStyle={{ padding: 20, gap: 16 }}>
+        {/* 0. Display Language (EN / 简体中文 / 繁體中文 / 日本語) */}
+        <Card testID="settings-language-card" style={{ gap: 12 }}>
+          <SettingsSectionHeader
+            icon="globe"
+            title={t("settings.langTitle")}
+            description={t("settings.langDesc")}
+          />
+          <ChipGroup
+            variant="segmented"
+            options={LOCALE_OPTIONS}
+            value={localeSignal()}
+            onChange={(v) => void changeLanguage(v)}
+          />
+        </Card>
+
         {/* 1. Browser Engine & Runtime */}
         <Card style={{ gap: 14 }}>
           <SettingsSectionHeader
             icon="browsers"
-            title="Browser Engine & Runtime"
-            description="Control how FlowDock launches isolated embedded CEF or system Chrome sessions."
+            title={t("settings.runtimeTitle")}
+            description={t("settings.runtimeDesc")}
             right={
               <>
                 <Pill
                   label={
                     props.bridge.snapshot().env.cef?.found
-                      ? `Embedded ${props.bridge.snapshot().env.cef?.version ?? "CEF"}`
-                      : "CEF Not Built"
+                      ? "Embedded Ready"
+                      : "Embedded Optional"
                   }
                   tone={props.bridge.snapshot().env.cef?.found ? "success" : "neutral"}
                   dot
@@ -443,8 +478,8 @@ export function SettingsScreen(props: { bridge: FlowDockBridge }) {
                 <Pill
                   label={
                     props.bridge.snapshot().env.chrome.found
-                      ? `Chrome ${props.bridge.snapshot().env.chrome.version ?? ""}`.trim()
-                      : "Chrome Not Found"
+                      ? "System Engine Ready"
+                      : "System Engine Missing"
                   }
                   tone={props.bridge.snapshot().env.chrome.found ? "success" : "warn"}
                   dot
@@ -454,12 +489,12 @@ export function SettingsScreen(props: { bridge: FlowDockBridge }) {
           />
 
           <Field
-            label="Browser Engine"
-            hint="Embedded CEF runs inside FlowDockBrowser.app with live OSR frames and Agent/Human takeover; Auto falls back to system Chrome when CEF is not bundled."
+            label="Engine Mode"
+            hint="Auto selects the fastest silent headless runtime available on your Mac."
           >
             <ChipGroup
               variant="segmented"
-              options={BROWSER_ENGINE_OPTIONS}
+              options={browserEngineOptions()}
               value={browserEngine()}
               onChange={(v) => browserEngine.set(v)}
             />
@@ -480,7 +515,7 @@ export function SettingsScreen(props: { bridge: FlowDockBridge }) {
                 placeholder="10"
               />
             </Field>
-            <Field label="Max Running Chrome" hint="Concurrent profile browser limit (1–24)">
+            <Field label="Max Active Sessions" hint="Concurrent background account slots (1–24)">
               <TextInput
                 value={maxRunning()}
                 onChange={(v) => maxRunning.set(v)}
@@ -490,7 +525,7 @@ export function SettingsScreen(props: { bridge: FlowDockBridge }) {
           </View>
 
           <Field
-            label="Advanced Path · Chrome Executable"
+            label="Advanced · Custom Runtime Binary"
             right={
               <If when={!chromePath().trim()}>
                 <Text style={{ fontSize: 11, color: STUDIO.textTertiary }}>
@@ -498,13 +533,13 @@ export function SettingsScreen(props: { bridge: FlowDockBridge }) {
                 </Text>
               </If>
             }
-            hint={props.bridge.snapshot().env.chrome.path ?? "Leave blank to auto-detect Google Chrome / Chromium"}
+            hint={props.bridge.snapshot().env.chrome.path ?? "Leave blank to use the automatically detected runtime"}
           >
             <TextInput
               testID="settings-chrome-path-input"
               value={chromePath()}
               onChange={(v) => chromePath.set(v)}
-              placeholder="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+              placeholder="Auto-detected system runtime path"
               fontSize={12.5}
               minHeight={34}
             />
@@ -522,20 +557,20 @@ export function SettingsScreen(props: { bridge: FlowDockBridge }) {
               first
               checked={parkChrome()}
               onChange={(v) => parkChrome.set(v)}
-              label="Park Chrome off-screen while running automated jobs"
-              description="Keeps system Chrome windows out of your active macOS desktop space."
+              label="Run generation engine silently in the background"
+              description="Keeps all automation off-screen with zero foreground window popups."
             />
             <ToggleRow
               checked={autoStartChrome()}
               onChange={(v) => autoStartChrome.set(v)}
-              label="Auto-start Chrome when jobs are queued"
-              description="Automatically launches stopped profiles as soon as matching work enters the queue."
+              label="Auto-wake engine when jobs are queued"
+              description="Automatically activates standby accounts as soon as new work enters the queue."
             />
             <ToggleRow
               checked={signInPlain()}
               onChange={(v) => signInPlain.set(v)}
-              label="Use plain Chrome (without CDP flags) for Google sign-in"
-              description="Prevents Google anti-automation sign-in rejection when authenticating profiles."
+              label="Use interactive sign-in window for account authentication"
+              description="Prevents anti-automation sign-in rejection when authenticating new accounts."
             />
           </View>
         </Card>
@@ -544,17 +579,17 @@ export function SettingsScreen(props: { bridge: FlowDockBridge }) {
         <Card style={{ gap: 14 }}>
           <SettingsSectionHeader
             icon="bolt"
-            title="LightWatch & Queue Execution"
-            description="Tune generation polling behavior, concurrency, pacing, and output post-processing."
+            title={t("settings.generationTitle")}
+            description={t("settings.generationDesc")}
           />
 
           <Field
             label="Wait Mode"
-            hint="LightWatch polls Flow HTTP endpoints after submit; Closed releases Chrome memory while waiting."
+            hint="LightWatch polls render status with minimal overhead; Eco reclaims background engine memory while waiting."
           >
             <ChipGroup
               variant="segmented"
-              options={WAIT_MODE_OPTIONS}
+              options={waitModeOptions()}
               value={waitMode()}
               onChange={(v) => waitMode.set(v)}
             />
@@ -995,7 +1030,7 @@ export function SettingsScreen(props: { bridge: FlowDockBridge }) {
 
           <ChipGroup
             variant="segmented"
-            options={REMOTE_MODE_OPTIONS}
+            options={remoteModeOptions()}
             value={remoteMode()}
             onChange={(v) => remoteMode.set(v)}
           />

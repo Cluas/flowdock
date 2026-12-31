@@ -1,6 +1,6 @@
 use std::sync::LazyLock;
 
-use flowdock_domain::UpscaleTarget;
+use flowdock_domain::{ImageUpscaleTarget, ThinkingLevel, UpscaleTarget};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
@@ -170,6 +170,14 @@ pub struct EditViewState {
     pub url: String,
     pub download: Option<Ctl>,
     pub download_any: Option<Ctl>,
+    #[serde(default)]
+    pub stage_edit_pill: Option<Ctl>,
+    #[serde(default)]
+    pub stage_animate_pill: Option<Ctl>,
+    #[serde(default)]
+    pub image_editor: bool,
+    #[serde(default)]
+    pub video_editor: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -243,6 +251,12 @@ pub struct HistoryTile {
     #[serde(flatten)]
     pub rect: BoxRect,
     pub selected: bool,
+    #[serde(default)]
+    pub img: Option<String>,
+    #[serde(default)]
+    pub media_id: Option<String>,
+    #[serde(default)]
+    pub busy: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -294,11 +308,65 @@ pub struct DomMediaItem {
     pub y: Option<f64>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SegmentStageRect {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SegmentItemState {
+    pub id: String,
+    pub label: String,
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+    pub x_pm: u16,
+    pub y_pm: u16,
+    pub w_pm: u16,
+    pub h_pm: u16,
+    #[serde(default)]
+    pub selected: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TransformerHandles {
+    pub center: BoxRect,
+    #[serde(default)]
+    pub corners: Vec<BoxRect>,
+    pub rotate: Option<BoxRect>,
+    pub done: Option<Ctl>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SegmentOverlayState {
+    pub select_tool: Option<Ctl>,
+    pub stage: Option<SegmentStageRect>,
+    #[serde(default)]
+    pub segments: Vec<SegmentItemState>,
+    #[serde(default)]
+    pub modes: Vec<Ctl>,
+    pub transformer: Option<TransformerHandles>,
+    #[serde(default)]
+    pub action_buttons: Vec<Ctl>,
+    pub hex_input: Option<Field>,
+    pub prompt_box: Option<Ctl>,
+    pub generate: Option<Ctl>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Query {
     Page,
     Edit,
+    Segments,
     Settings,
     Menu,
     Picker,
@@ -330,7 +398,7 @@ pub const PROBE_JS: &str = r#"(q) => {
   const HOME = 'flow-home-page, .home-page-container';
   const MEDIA_IMG = /^https:\/\/(?:flow-content\.google\/image\/|flow\.google\.com\/asb\/|lh3\.googleusercontent\.com\/asb\/)/;
   const NEW_PROJECT = 'button.projects-grid-new-project-button, button.mdc-fab, button.mat-mdc-fab';
-  const composer = () => { const t = [...document.querySelectorAll('div.ProseMirror[role=textbox]')].find((e) => !e.closest(HOME)); if (!t) return null; const up = (sel) => { let p = t; while (p && !p.querySelector(sel)) p = p.parentElement; return p; }; const p = up('.settings-trigger-button') || up('.generate-icon-button'); return p ? { root: p, textbox: t } : null; };
+  const composer = () => { const t = [...document.querySelectorAll('div.ProseMirror[role=textbox], flow-edit-video-prompt-box div.ProseMirror, flow-edit-image-prompt-box div.ProseMirror')].find((e) => !e.closest(HOME) && shown(e)); if (!t) return null; const up = (sel) => { let p = t; while (p && !p.querySelector(sel)) p = p.parentElement; return p; }; const p = up('.settings-trigger-button') || up('.generate-icon-button'); return p ? { root: p, textbox: t } : null; };
   const field = (e) => { const v = ctl(e); return v ? Object.assign(v, { value: (e.value !== undefined ? e.value : e.textContent) || '' }) : null; };
   switch (q.kind) {
     case 'page': {
@@ -355,7 +423,7 @@ pub const PROBE_JS: &str = r#"(q) => {
           extend: !!c.root.querySelector('.extend-mode-chip'),
           trigger: ctl(c.root.querySelector('.settings-trigger-button')),
           generate: ctl(c.root.querySelector('.generate-icon-button')),
-          clear: ctl(buttons.find((b) => { const i = icons(b); return i.length === 1 && i[0] === 'close' && !b.classList.contains('extend-mode-chip'); }) || null),
+          clear: ctl(buttons.find((b) => { const i = icons(b); return i.length === 1 && i[0] === 'close' && !b.classList.contains('extend-mode-chip') && !b.classList.contains('close-button'); }) || null),
           add: ctl(buttons.find((b) => b.getAttribute('aria-haspopup') === 'true' && icons(b).includes('add')) || null),
           empty: [...c.root.querySelectorAll('button.empty-chip')].map(ctl).filter(Boolean),
           chips: [...c.root.querySelectorAll('button.chip-container')].map((b) => { const v = ctl(b); return v ? Object.assign(v, { img: (b.querySelector('img') || {}).src || null }) : null; }).filter(Boolean),
@@ -372,18 +440,99 @@ pub const PROBE_JS: &str = r#"(q) => {
     case 'settings': {
       const root = overlay();
       if (!root) return { radios: [], model: null, aspect: null, cost: null, duration: null };
-      const radios = [...root.querySelectorAll('button[role=radio].mat-button-toggle-button')].map((b) => { const v = ctl(b); return v ? Object.assign(v, { group: b.getAttribute('name') || '' }) : null; }).filter(Boolean);
-      const trig = [...root.querySelectorAll('button[aria-haspopup=menu]')].find((b) => !b.classList.contains('aspect-ratio-menu-trigger') && icons(b).includes('arrow_drop_down'));
+      const radios = [...root.querySelectorAll('button[role=radio], [role=radiogroup] button[role=radio]')].filter((e, i, a) => a.indexOf(e) === i).map((b) => { const v = ctl(b); return v ? Object.assign(v, { group: b.getAttribute('name') || (b.closest('[role=radiogroup]') && b.closest('[role=radiogroup]').getAttribute('aria-label')) || '' }) : null; }).filter(Boolean);
+      const aspectBtn = root.querySelector('button.aspect-ratio-menu-trigger, button[aria-label^="Aspect ratio:"]');
+      const trig = root.querySelector('button[aria-label="Select model family"]') || [...root.querySelectorAll('button[aria-haspopup=menu]')].find((b) => b !== aspectBtn && !b.classList.contains('aspect-ratio-menu-trigger') && icons(b).includes('arrow_drop_down'));
       const cost = root.querySelector('.credit-cost-link');
       const range = root.querySelector('input[type=range]');
       const duration = range && shown(range.parentElement) ? Object.assign(ctl(range.parentElement), { min: Number(range.min), max: Number(range.max), step: Number(range.step), value: Number(range.value), seconds: (() => { const label = range.parentElement.parentElement.innerText; const m = label.match(/\d+/g); return m ? Number(m[m.length - 1]) : null; })() }) : null;
-      return { radios, model: ctl(trig || null), aspect: ctl(root.querySelector('button.aspect-ratio-menu-trigger')), cost: cost ? num(cost.textContent) : null, duration };
+      return { radios, model: ctl(trig || null), aspect: ctl(aspectBtn || null), cost: cost ? num(cost.textContent) : null, duration };
+    }
+    case 'segments': {
+      const clampPm = (v) => Math.max(0, Math.min(1000, Math.round(v)));
+      const inLayout = (e) => { if (!e) return false; const r = e.getBoundingClientRect(); if (r.width < 4 || r.height < 4) return false; const s = getComputedStyle(e); return s.visibility !== 'hidden' && s.display !== 'none'; };
+      const inHeader = (e) => !!e.closest('header, flow-editor-header, .header-right-container, .header-base') || e.getBoundingClientRect().top < 90;
+      const selectTool = [...document.querySelectorAll('button[aria-label="Select"], flow-stage-tool-rail button')].find((b) => shown(b) && (b.getAttribute('aria-label') === 'Select' || icons(b).includes('web_traffic'))) || null;
+      const stageEl = [...document.querySelectorAll('flow-image-stage-editor canvas, flow-image-stage-editor img, ko-stage canvas, ko-stage, flow-image-stage-editor')].find((e) => { if (!shown(e)) return false; const r = e.getBoundingClientRect(); return r.width > 80 && r.height > 80; }) || null;
+      const sr = stageEl ? stageEl.getBoundingClientRect() : null;
+      const stage = sr ? { x: Math.round(sr.left), y: Math.round(sr.top), w: Math.round(sr.width), h: Math.round(sr.height) } : null;
+      const segments = [...document.querySelectorAll('button.segment-box')].filter(inLayout).map((b, idx) => {
+        const r = b.getBoundingClientRect();
+        const xPm = sr && sr.width > 0 ? clampPm(((r.left - sr.left) / sr.width) * 1000) : 0;
+        const yPm = sr && sr.height > 0 ? clampPm(((r.top - sr.top) / sr.height) * 1000) : 0;
+        const wPm = sr && sr.width > 0 ? clampPm((r.width / sr.width) * 1000) : 0;
+        const hPm = sr && sr.height > 0 ? clampPm((r.height / sr.height) * 1000) : 0;
+        const label = (b.getAttribute('aria-label') || text(b) || ('Object ' + (idx + 1))).trim();
+        return {
+          id: 'seg-' + idx,
+          label,
+          x: Math.round(r.left + r.width / 2),
+          y: Math.round(r.top + r.height / 2),
+          w: Math.round(r.width),
+          h: Math.round(r.height),
+          xPm, yPm, wPm, hPm,
+          selected: b.classList.contains('is-selected') || b.getAttribute('aria-pressed') === 'true',
+        };
+      });
+      const modes = [...document.querySelectorAll('button.mode-pill')].filter(shown).map((b) => {
+        const c = ctl(b);
+        if (!c) return null;
+        const aria = (b.getAttribute('aria-label') || '').trim();
+        if (aria && !c.text) c.text = aria;
+        return c;
+      }).filter(Boolean);
+      const tfEl = [...document.querySelectorAll('flow-segment-transformer')].find(shown) || null;
+      let transformer = null;
+      if (tfEl) {
+        const center = box(tfEl);
+        const tfRect = tfEl.getBoundingClientRect();
+        const handleEls = [...tfEl.querySelectorAll('button, [role=button], [class*="handle"], [class*="corner"], [class*="rotate"]')].filter(shown);
+        let rotate = null;
+        const corners = [];
+        for (const h of handleEls) {
+          const hr = h.getBoundingClientRect();
+          const cls = String(h.className || '') + ' ' + String(h.getAttribute('aria-label') || '');
+          if (/rotat/i.test(cls) || hr.top > tfRect.bottom - 4) {
+            if (!rotate) rotate = box(h);
+          } else if (hr.width <= 40 && hr.height <= 40) {
+            corners.push(box(h));
+          }
+        }
+        const doneBtn = [...document.querySelectorAll('button')].find((b) => shown(b) && !inHeader(b) && /^done$/i.test(text(b))) || null;
+        transformer = { center, corners, rotate, done: ctl(doneBtn) };
+      }
+      const actionScope = [document.querySelector('flow-segment-prompt-box'), document.querySelector('flow-image-stage-editor'), overlay()].filter(Boolean);
+      const actionSeen = new Set();
+      const actionButtons = [];
+      for (const sc of actionScope) {
+        for (const b of sc.querySelectorAll('button')) {
+          if (actionSeen.has(b) || !shown(b) || inHeader(b) || b.classList.contains('segment-box') || b.classList.contains('mode-pill')) continue;
+          const c = ctl(b);
+          if (!c) continue;
+          const aria = (b.getAttribute('aria-label') || '').trim();
+          if (aria && !c.text) c.text = aria;
+          if (/remove background|extract|done|apply|remove|confirm|recolor/i.test(c.text)) {
+            actionSeen.add(b);
+            actionButtons.push(c);
+          }
+        }
+      }
+      const hexEl = [...document.querySelectorAll('input')].find((i) => shown(i) && (/^#[0-9a-f]{3,8}$/i.test((i.value || '').trim()) || /hex|color|#/i.test((i.placeholder || '') + ' ' + (i.getAttribute('aria-label') || '')))) || null;
+      const segPromptRoot = document.querySelector('flow-segment-prompt-box');
+      const promptBox = segPromptRoot ? ctl(segPromptRoot.querySelector('div.ProseMirror')) : null;
+      const generate = segPromptRoot ? ctl(segPromptRoot.querySelector('.generate-icon-button')) : null;
+      return { selectTool: ctl(selectTool), stage, segments, modes, transformer, actionButtons, hexInput: hexEl ? field(hexEl) : null, promptBox, generate };
     }
     case 'edit': {
       const dl = [...document.querySelectorAll('button[aria-haspopup=menu]')].filter((b) => icons(b).includes('download') && shown(b));
       const head = dl.find((b) => b.closest('.cta-buttons, .header-right-container, .header-base')) || dl.filter((b) => b.getBoundingClientRect().top < 120)[0] || null;
       const any = [...document.querySelectorAll('button')].filter((b) => shown(b) && b.getBoundingClientRect().top < 120 && icons(b).includes('download'));
-      return { url: location.href, download: ctl(head), downloadAny: ctl(any[0] || null) };
+      const pills = [...document.querySelectorAll('button.stage-action-pill')].filter(shown);
+      const editPill = pills.find((b) => icons(b).includes('edit') || /^edit$/i.test(text(b))) || null;
+      const animPill = pills.find((b) => icons(b).includes('motion_blur') || /^animate$/i.test(text(b))) || null;
+      const imageEditor = !!document.querySelector('flow-image-stage-editor, flow-edit-image-prompt-box');
+      const videoEditor = !!document.querySelector('flow-scene-builder, flow-edit-video-prompt-box');
+      return { url: location.href, download: ctl(head), downloadAny: ctl(any[0] || null), stageEditPill: ctl(editPill), stageAnimatePill: ctl(animPill), imageEditor, videoEditor };
     }
     case 'menu': {
       const root = overlay();
@@ -458,10 +607,10 @@ pub const PROBE_JS: &str = r#"(q) => {
       return { mediaIds: [...new Set(ids.filter(Boolean))], model };
     }
     case 'history': {
-      const tiles = [...document.querySelectorAll('flow-editor-history-step-video flow-tile-container, flow-editor-history-panel flow-tile-container')].filter((e, i, a) => a.indexOf(e) === i);
+      const tiles = [...document.querySelectorAll('flow-editor-history-step-image flow-tile-container, flow-editor-history-step-video flow-tile-container, flow-editor-history-panel flow-tile-container')].filter((e, i, a) => a.indexOf(e) === i);
       if (typeof q.index === 'number' && tiles[q.index]) tiles[q.index].scrollIntoView({ block: 'center' });
       const toggle = [...document.querySelectorAll('header button, flow-editor-header button')].find((b) => shown(b) && icons(b).includes('history'));
-      return { toggle: ctl(toggle || null), tiles: tiles.map((t) => Object.assign(box(t), { selected: t.classList.contains('selected') })) };
+      return { toggle: ctl(toggle || null), tiles: tiles.map((t) => { const img = t.querySelector('img'); const txt = (t.innerText || ''); const busy = /\b\d{1,3}%\b/.test(txt) || !!t.querySelector('mat-spinner, mat-progress-bar, [role=progressbar]'); return Object.assign(box(t), { selected: t.classList.contains('selected'), img: (img && img.src) || null, mediaId: (img && img.getAttribute('data-media-id')) || null, busy }); }) };
     }
     case 'timeline': {
       const clips = [...document.querySelectorAll('.timeline-contents .clip')].filter(shown).map((c) => Object.assign(box(c), { last: c.classList.contains('is-last'), selected: c.classList.contains('selected') }));
@@ -492,26 +641,6 @@ pub const PROBE_JS: &str = r#"(q) => {
     case 'images': {
       const out = {};
       for (const img of document.querySelectorAll('img')) { const m = /^https:\/\/flow-content\.google\/image\/([0-9a-f-]{36})\?/.exec(img.src || ''); if (m) out[m[1]] = img.src; }
-      for (const vt of document.querySelectorAll('flow-video-tile')) {
-        const img = vt.querySelector('img');
-        const src = (img && img.src) || '';
-        if (src && /^https:\/\/(?:flow-content\.google\/|flow\.google\.com\/asb\/|lh3\.googleusercontent\.com\/asb\/)/.test(src)) {
-          const key = 'vt:' + src.split('?')[0];
-          if (!seen.has(key)) {
-            seen.add(key);
-            const r = vt.getBoundingClientRect();
-            out.push({
-              mediaId: key,
-              url: src,
-              kind: 'video_tile',
-              ready: !!(img && img.complete && img.naturalWidth > 0 && r.width > 10 && r.height > 10),
-              isVideoTile: true,
-              x: Math.round(r.left + r.width / 2),
-              y: Math.round(r.top + r.height / 2),
-            });
-          }
-        }
-      }
       for (const img of document.querySelectorAll('img[data-media-id]')) { const id = img.getAttribute('data-media-id'); if (id && !out[id] && /^https:\/\/(?:flow\.google\.com|lh3\.googleusercontent\.com)\/asb\//.test(img.src || '')) out[id] = img.src; }
       return out;
     }
@@ -555,7 +684,8 @@ pub const PROBE_JS: &str = r#"(q) => {
           const tile = img.closest('flow-tile-container, [role=listitem], .tile-container') || img.parentElement;
           const tileTxt = tile ? (tile.innerText || '') : '';
           const isVid = !!(tile && (tile.querySelector('video') || /\b0:\d\d\b/.test(tileTxt) || icons(tile).includes('play_arrow') || icons(tile).includes('videocam')));
-          out.push({ mediaId: id, url: src, kind: 'image', ready: !!(img.complete && img.naturalWidth > 0), isVideoTile: isVid });
+          const r = img.getBoundingClientRect();
+          out.push({ mediaId: id, url: src, kind: 'image', ready: !!(img.complete && img.naturalWidth > 0), isVideoTile: isVid, x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) });
         }
       }
       for (const img of document.querySelectorAll('img')) {
@@ -623,14 +753,49 @@ pub fn menu_item_price(label: &str, text: &str) -> Option<i64> {
     digits.parse::<i64>().ok()
 }
 
+pub fn menu_item_image_upscale<'a>(
+    items: &'a [MenuItemState],
+    to: ImageUpscaleTarget,
+) -> Option<&'a MenuItemState> {
+    let prefix = match to {
+        ImageUpscaleTarget::K2 => "2k",
+        ImageUpscaleTarget::K4 => "4k",
+        ImageUpscaleTarget::K8 => "8k",
+    };
+    items.iter().find(|i| {
+        let low = i.label.to_ascii_lowercase();
+        low == prefix
+            || low
+                .strip_prefix(prefix)
+                .is_some_and(|rest| rest.starts_with(char::is_whitespace) || rest.starts_with('('))
+    })
+}
+
 pub fn menu_item_aspect<'a>(
     items: &'a [MenuItemState],
     aspect: &str,
 ) -> Option<&'a MenuItemState> {
-    let prefix = format!("{aspect} ");
-    items
+    let low_aspect = aspect.to_ascii_lowercase();
+    let prefix = format!("{low_aspect} ");
+    items.iter().find(|i| {
+        let low = i.label.to_ascii_lowercase();
+        low == low_aspect || low.starts_with(&prefix)
+    })
+}
+
+pub fn radio_by_thinking_level<'a>(
+    s: &'a SettingsState,
+    level: ThinkingLevel,
+) -> Option<&'a Radio> {
+    let want = match level {
+        ThinkingLevel::Low => "low",
+        ThinkingLevel::Medium => "medium",
+        ThinkingLevel::High => "high",
+        ThinkingLevel::ExtraThorough => "extra thorough",
+    };
+    s.radios
         .iter()
-        .find(|i| i.label == aspect || i.label.starts_with(&prefix))
+        .find(|r| r.ctl.text.trim().eq_ignore_ascii_case(want))
 }
 
 pub fn radio_by_icon<'a>(s: &'a SettingsState, icon: &str) -> Option<&'a Radio> {
@@ -731,5 +896,42 @@ mod tests {
         assert_eq!(aspect_icon("16:9"), Some("crop_16_9"));
         assert!(voice_shown(Some("sulafat custom"), "Sulafat"));
         assert!(probe_expression(&Query::Page).contains(r#"{"kind":"page"}"#));
+        assert!(probe_expression(&Query::Segments).contains(r#"{"kind":"segments"}"#));
+
+        // NB3 image upscale, 15 aspects (including Original), and ThinkingLevel matching
+        let dl_menu = vec![
+            MenuItemState { ctl: mk_ctl("1K Original size (1K)", &[]), label: "1K Original size (1K)".into() },
+            MenuItemState { ctl: mk_ctl("2K Upscaled", &[]), label: "2K Upscaled".into() },
+            MenuItemState { ctl: mk_ctl("4K Upscaled", &[]), label: "4K Upscaled".into() },
+            MenuItemState { ctl: mk_ctl("8K Upscaled", &[]), label: "8K Upscaled".into() },
+        ];
+        assert_eq!(menu_item_image_upscale(&dl_menu, ImageUpscaleTarget::K2).unwrap().label, "2K Upscaled");
+        assert_eq!(menu_item_image_upscale(&dl_menu, ImageUpscaleTarget::K4).unwrap().label, "4K Upscaled");
+        assert_eq!(menu_item_image_upscale(&dl_menu, ImageUpscaleTarget::K8).unwrap().label, "8K Upscaled");
+
+        let aspect_menu = vec![
+            MenuItemState { ctl: mk_ctl("Original", &[]), label: "Original".into() },
+            MenuItemState { ctl: mk_ctl("21:9 Cinematic", &[]), label: "21:9 Cinematic".into() },
+            MenuItemState { ctl: mk_ctl("8:1 Wide banner", &[]), label: "8:1 Wide banner".into() },
+        ];
+        assert_eq!(menu_item_aspect(&aspect_menu, "original").unwrap().label, "Original");
+        assert_eq!(menu_item_aspect(&aspect_menu, "21:9").unwrap().label, "21:9 Cinematic");
+        assert_eq!(menu_item_aspect(&aspect_menu, "8:1").unwrap().label, "8:1 Wide banner");
+
+        let nb3_settings = SettingsState {
+            radios: vec![
+                Radio { ctl: mk_ctl("1k", &[]), group: "res".into() },
+                Radio { ctl: mk_ctl("2k", &[]), group: "res".into() },
+                Radio { ctl: mk_ctl("Low", &[]), group: "thinking".into() },
+                Radio { ctl: mk_ctl("Medium", &[]), group: "thinking".into() },
+                Radio { ctl: mk_ctl("High", &[]), group: "thinking".into() },
+            ],
+            model: None,
+            aspect: None,
+            cost: Some(0),
+            duration: None,
+        };
+        assert!(radio_by_thinking_level(&nb3_settings, ThinkingLevel::High).is_some());
+        assert!(radio_by_label(&nb3_settings, "2k").is_some());
     }
 }

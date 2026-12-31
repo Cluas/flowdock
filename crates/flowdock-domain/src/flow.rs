@@ -12,6 +12,9 @@ pub enum FlowKind {
 #[serde(rename_all = "snake_case")]
 pub enum JobMode {
     Image,
+    ImageEdit,
+    ImageUpscale,
+    ImageSegment,
     VideoText,
     VideoFrames,
     VideoIngredients,
@@ -32,14 +35,103 @@ pub enum UpscaleTarget {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum ImageUpscaleTarget {
+    #[serde(rename = "2k")]
+    K2,
+    #[serde(rename = "4k")]
+    K4,
+    #[serde(rename = "8k")]
+    K8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThinkingLevel {
+    Low,
+    Medium,
+    High,
+    ExtraThorough,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SegmentAction {
+    Edit,
+    RemoveBackground,
+    ExtractLayer,
+    Recolor,
+    RemoveObject,
+    Transform,
+}
+
+/// Detected object/layer region inside an image, stored in permille (0..=1000) of stage dimensions.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageSegmentBox {
+    pub id: String,
+    pub label: String,
+    pub x_pm: u16,
+    pub y_pm: u16,
+    pub w_pm: u16,
+    pub h_pm: u16,
+}
+
+/// Spatial manipulation vector for `<flow-segment-transformer>`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpatialTransform {
+    /// Horizontal shift in permille (-1000..=1000) of stage width.
+    #[serde(default)]
+    pub dx_pm: i16,
+    /// Vertical shift in permille (-1000..=1000) of stage height.
+    #[serde(default)]
+    pub dy_pm: i16,
+    /// Scale percentage (25..=250, 100 = unchanged).
+    #[serde(default = "default_scale_pct")]
+    pub scale_pct: u16,
+    /// Rotation in degrees (-180..=180).
+    #[serde(default)]
+    pub rotation_deg: i16,
+}
+
+fn default_scale_pct() -> u16 {
+    100
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SegmentEditSpec {
+    pub action: SegmentAction,
+    pub target_label: String,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub target_box: Option<ImageSegmentBox>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub color_hex: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub transform: Option<SpatialTransform>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum OutputVariant {
     Original,
     #[serde(rename = "1080p")]
     P1080,
     #[serde(rename = "720p")]
     P720,
+    #[serde(rename = "2k")]
+    K2,
+    #[serde(rename = "4k")]
+    K4,
+    #[serde(rename = "8k")]
+    K8,
     Extended,
     Edited,
+    Transparent,
+    Layer,
+    Removed,
+    Recolored,
+    Transformed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -103,8 +195,8 @@ pub const MODELS: &[ModelInfo] = &[
         label: "Nano Banana 3",
         kind: FlowKind::Image,
         menu: "Nano Banana 3",
-        blurb: "Latest image model, 0 credits",
-        resolutions: &[],
+        blurb: "1K/2K native, alpha & layers, 0 credits",
+        resolutions: &["1k", "2k"],
         durations: &[],
         default_duration: None,
     },
@@ -180,7 +272,10 @@ pub const MODELS: &[ModelInfo] = &[
     },
 ];
 
-pub const IMAGE_ASPECTS: &[&str] = &["16:9", "4:3", "1:1", "3:4", "9:16"];
+pub const IMAGE_ASPECTS: &[&str] = &[
+    "original", "8:1", "4:1", "21:9", "16:9", "3:2", "4:3", "5:4",
+    "1:1", "4:5", "3:4", "2:3", "9:16", "1:4", "1:8",
+];
 pub const VIDEO_ASPECTS: &[&str] = &["16:9", "9:16"];
 pub const PROMPT_MAX: usize = 4000;
 pub const BATCH_MAX: usize = 200;
@@ -199,7 +294,11 @@ pub fn model_by_id(id: &str) -> Option<&'static ModelInfo> {
 
 pub fn kind_of(mode: JobMode) -> FlowKind {
     match mode {
-        JobMode::Image | JobMode::CharacterSync => FlowKind::Image,
+        JobMode::Image
+        | JobMode::ImageEdit
+        | JobMode::ImageUpscale
+        | JobMode::ImageSegment
+        | JobMode::CharacterSync => FlowKind::Image,
         _ => FlowKind::Video,
     }
 }
@@ -246,6 +345,14 @@ pub struct JobSpec {
     pub upscale_to: Option<UpscaleTarget>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub edit_video: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub thinking_level: Option<ThinkingLevel>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub image_upscale_to: Option<ImageUpscaleTarget>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub transparent_bg: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub segment_edit: Option<SegmentEditSpec>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -305,6 +412,10 @@ pub struct Output {
     pub in_flow: bool,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub logo: Option<OutputLogoInfo>,
+    #[serde(default)]
+    pub has_alpha: bool,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub segments: Option<Vec<ImageSegmentBox>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -423,7 +534,20 @@ pub fn validate_spec(raw: &JobSpec) -> std::result::Result<JobSpec, BTreeMap<Str
         return Ok(spec);
     }
 
-    if spec.prompt.is_empty() {
+    let prompt_optional = matches!(spec.mode, JobMode::ImageUpscale)
+        || (spec.mode == JobMode::ImageSegment
+            && spec.segment_edit.as_ref().is_some_and(|s| {
+                matches!(
+                    s.action,
+                    SegmentAction::RemoveBackground
+                        | SegmentAction::ExtractLayer
+                        | SegmentAction::Recolor
+                        | SegmentAction::RemoveObject
+                        | SegmentAction::Transform
+                )
+            }));
+
+    if !prompt_optional && spec.prompt.is_empty() {
         errors.insert("prompt".into(), "Prompt is required".into());
     } else if spec.prompt.chars().count() > PROMPT_MAX {
         errors.insert("prompt".into(), format!("Prompt max length is {PROMPT_MAX}"));
@@ -445,12 +569,25 @@ pub fn validate_spec(raw: &JobSpec) -> std::result::Result<JobSpec, BTreeMap<Str
     if !valid_aspects.contains(&spec.aspect.as_str()) {
         errors.insert("aspect".into(), format!("Unsupported aspect '{}'", spec.aspect));
     }
+    if spec.mode == JobMode::Image && spec.aspect == "original" {
+        errors.insert(
+            "aspect".into(),
+            "Choose an explicit aspect ratio for new image generation".into(),
+        );
+    }
     if !(1..=4).contains(&spec.count) {
         errors.insert("count".into(), "Count must be 1..=4".into());
     }
 
     if !model.resolutions.is_empty() {
-        let res = spec.resolution.get_or_insert_with(|| "360p".to_string());
+        let default_res = if model.kind == FlowKind::Image {
+            "1k"
+        } else {
+            "360p"
+        };
+        let res = spec.resolution.get_or_insert_with(|| default_res.to_string());
+        let normalized = res.to_ascii_lowercase();
+        *res = normalized;
         if !model.resolutions.contains(&res.as_str()) {
             errors.insert("resolution".into(), format!("Unsupported resolution '{res}'"));
         }
@@ -469,6 +606,73 @@ pub fn validate_spec(raw: &JobSpec) -> std::result::Result<JobSpec, BTreeMap<Str
 
     if spec.mode == JobMode::VideoFrames && spec.start_image.is_none() {
         errors.insert("startImage".into(), "Start frame image is required".into());
+    }
+
+    if spec.mode == JobMode::ImageEdit {
+        let has_refs = spec.ref_images.as_ref().is_some_and(|v| !v.is_empty());
+        if spec.source.is_none() && !has_refs {
+            errors.insert(
+                "source".into(),
+                "Image edit requires a source output or reference image".into(),
+            );
+        }
+    }
+
+    if spec.mode == JobMode::ImageUpscale {
+        if spec.source.is_none() {
+            errors.insert("source".into(), "Image upscale requires a source output".into());
+        }
+        spec.image_upscale_to.get_or_insert(ImageUpscaleTarget::K4);
+    }
+
+    if spec.mode == JobMode::ImageSegment {
+        if spec.source.is_none() {
+            errors.insert("source".into(), "Object layer editing requires a source output".into());
+        }
+        match &spec.segment_edit {
+            None => {
+                errors.insert("segmentEdit".into(), "Segment operation details are required".into());
+            }
+            Some(seg) => {
+                if seg.target_label.trim().is_empty() && seg.target_box.is_none() {
+                    errors.insert("segmentEdit".into(), "Select an object or region first".into());
+                }
+                if seg.action == SegmentAction::Recolor {
+                    let valid_hex = seg.color_hex.as_deref().is_some_and(|h| {
+                        let clean = h.trim().strip_prefix('#').unwrap_or(h.trim());
+                        clean.len() == 6 && clean.chars().all(|c| c.is_ascii_hexdigit())
+                    });
+                    if !valid_hex {
+                        errors.insert("colorHex".into(), "Recolor requires a valid #RRGGBB hex color".into());
+                    }
+                }
+                if seg.action == SegmentAction::Transform && seg.transform.is_none() {
+                    errors.insert("transform".into(), "Spatial transform parameters are required".into());
+                }
+            }
+        }
+    }
+
+    if spec.mode == JobMode::VideoExtend {
+        if spec.source.is_none() {
+            errors.insert("source".into(), "Video extend requires a source video".into());
+        }
+        if spec.model == "omni-1.2-flash" {
+            let dur = spec.duration_sec.get_or_insert(4);
+            if !(3..=10).contains(dur) {
+                errors.insert(
+                    "durationSec".into(),
+                    "Video extend duration must be 3-10 seconds".into(),
+                );
+            }
+        }
+    }
+
+    if spec.mode == JobMode::VideoEdit && spec.source.is_none() && spec.edit_video.is_none() {
+        errors.insert(
+            "source".into(),
+            "Video edit requires a source video or uploaded clip".into(),
+        );
     }
 
     if spec.mode == JobMode::VideoIngredients {
@@ -531,14 +735,57 @@ pub fn sniff_media(head: &[u8]) -> Option<SniffedMedia> {
     None
 }
 
+pub fn sniff_has_alpha(head: &[u8]) -> bool {
+    // PNG IHDR: bytes 0..8 sig, 8..12 length, 12..16 "IHDR", 25 = color type (4=GA, 6=RGBA)
+    if head.len() >= 26 && head[0] == 0x89 && &head[1..4] == b"PNG" && &head[12..16] == b"IHDR" {
+        if matches!(head[25], 4 | 6) {
+            return true;
+        }
+        // Check for tRNS chunk inside header prefix
+        if head.windows(4).any(|w| w == b"tRNS") {
+            return true;
+        }
+    }
+    // WebP VP8X extended header: byte 20 bit 4 (0x10) indicates alpha channel
+    if head.len() >= 21
+        && &head[0..4] == b"RIFF"
+        && &head[8..12] == b"WEBP"
+        && &head[12..16] == b"VP8X"
+        && (head[20] & 0x10) != 0
+    {
+        return true;
+    }
+    false
+}
+
 pub fn variant_of(spec: &JobSpec) -> OutputVariant {
     match spec.mode {
         JobMode::VideoUpscale => match spec.upscale_to.unwrap_or(UpscaleTarget::P1080) {
             UpscaleTarget::P1080 => OutputVariant::P1080,
             UpscaleTarget::P720 => OutputVariant::P720,
         },
+        JobMode::ImageUpscale => match spec.image_upscale_to.unwrap_or(ImageUpscaleTarget::K4) {
+            ImageUpscaleTarget::K2 => OutputVariant::K2,
+            ImageUpscaleTarget::K4 => OutputVariant::K4,
+            ImageUpscaleTarget::K8 => OutputVariant::K8,
+        },
+        JobMode::ImageSegment => match spec.segment_edit.as_ref().map(|s| s.action) {
+            Some(SegmentAction::RemoveBackground) => OutputVariant::Transparent,
+            Some(SegmentAction::ExtractLayer) => OutputVariant::Layer,
+            Some(SegmentAction::RemoveObject) => OutputVariant::Removed,
+            Some(SegmentAction::Recolor) => OutputVariant::Recolored,
+            Some(SegmentAction::Transform) => OutputVariant::Transformed,
+            _ => OutputVariant::Edited,
+        },
         JobMode::VideoExtend => OutputVariant::Extended,
-        JobMode::VideoEdit => OutputVariant::Edited,
+        JobMode::ImageEdit | JobMode::VideoEdit => {
+            if spec.transparent_bg == Some(true) {
+                OutputVariant::Transparent
+            } else {
+                OutputVariant::Edited
+            }
+        }
+        JobMode::Image if spec.transparent_bg == Some(true) => OutputVariant::Transparent,
         _ => OutputVariant::Original,
     }
 }
@@ -631,6 +878,10 @@ mod tests {
             source: None,
             upscale_to: None,
             edit_video: None,
+            thinking_level: None,
+            image_upscale_to: None,
+            transparent_bg: None,
+            segment_edit: None,
         };
         // (10 + 2*2) * 3 = 42 per output, 84 for count 2
         assert_eq!(unit_price(&omni12), 42);
@@ -638,10 +889,165 @@ mod tests {
     }
 
     #[test]
-    fn sniffs_media_magic_bytes() {
+    fn sniffs_media_magic_bytes_and_alpha() {
         assert_eq!(sniff_media(&[0xff, 0xd8, 0xff, 0xe0]).unwrap().ext, "jpg");
         assert_eq!(sniff_media(b"\x89PNG\r\n\x1a\n").unwrap().ext, "png");
         assert_eq!(sniff_media(b"\x00\x00\x00\x18ftypmp42").unwrap().ext, "mp4");
         assert!(sniff_media(b"<html>not media</html>").is_none());
+
+        // PNG RGBA (color type 6 at offset 25)
+        let mut png_rgba = vec![0u8; 32];
+        png_rgba[0..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+        png_rgba[12..16].copy_from_slice(b"IHDR");
+        png_rgba[25] = 6;
+        assert!(sniff_has_alpha(&png_rgba));
+
+        // PNG RGB (color type 2) without tRNS
+        let mut png_rgb = png_rgba.clone();
+        png_rgb[25] = 2;
+        assert!(!sniff_has_alpha(&png_rgb));
+
+        // PNG indexed with tRNS chunk
+        let mut png_trns = png_rgb.clone();
+        png_trns.extend_from_slice(b"tRNS");
+        assert!(sniff_has_alpha(&png_trns));
+    }
+
+    #[test]
+    fn validates_nb3_aspects_thinking_upscale_and_segments() {
+        // 15 native aspects & NB3 2k + ThinkingLevel
+        let nb3 = validate_spec(&JobSpec {
+            mode: JobMode::Image,
+            prompt: "studio icon".into(),
+            model: "nano-banana-3".into(),
+            aspect: "21:9".into(),
+            count: 1,
+            resolution: Some("2k".into()),
+            duration_sec: None,
+            start_image: None,
+            end_image: None,
+            ref_images: None,
+            characters: None,
+            source: None,
+            upscale_to: None,
+            edit_video: None,
+            thinking_level: Some(ThinkingLevel::High),
+            image_upscale_to: None,
+            transparent_bg: Some(true),
+            segment_edit: None,
+        })
+        .unwrap();
+        assert_eq!(nb3.aspect, "21:9");
+        assert_eq!(nb3.resolution.as_deref(), Some("2k"));
+        assert_eq!(nb3.thinking_level, Some(ThinkingLevel::High));
+        assert_eq!(variant_of(&nb3), OutputVariant::Transparent);
+
+        // ImageUpscale 8K
+        let up = validate_spec(&JobSpec {
+            mode: JobMode::ImageUpscale,
+            prompt: "".into(),
+            model: "nano-banana-3".into(),
+            aspect: "original".into(),
+            count: 1,
+            resolution: None,
+            duration_sec: None,
+            start_image: None,
+            end_image: None,
+            ref_images: None,
+            characters: None,
+            source: Some(UpscaleSource {
+                job_id: "j1".into(),
+                index: 0,
+                media_id: "m1".into(),
+                item_id: "it1".into(),
+                project_id: "p1".into(),
+                scene_id: None,
+            }),
+            upscale_to: None,
+            edit_video: None,
+            thinking_level: None,
+            image_upscale_to: Some(ImageUpscaleTarget::K8),
+            transparent_bg: None,
+            segment_edit: None,
+        })
+        .unwrap();
+        assert_eq!(variant_of(&up), OutputVariant::K8);
+        assert_eq!(kind_of(up.mode), FlowKind::Image);
+
+        // ImageSegment Recolor with valid hex
+        let recolor = validate_spec(&JobSpec {
+            mode: JobMode::ImageSegment,
+            prompt: "".into(),
+            model: "nano-banana-3".into(),
+            aspect: "original".into(),
+            count: 1,
+            resolution: Some("1k".into()),
+            duration_sec: None,
+            start_image: None,
+            end_image: None,
+            ref_images: None,
+            characters: None,
+            source: Some(UpscaleSource {
+                job_id: "j1".into(),
+                index: 0,
+                media_id: "m1".into(),
+                item_id: "it1".into(),
+                project_id: "p1".into(),
+                scene_id: None,
+            }),
+            upscale_to: None,
+            edit_video: None,
+            thinking_level: Some(ThinkingLevel::Medium),
+            image_upscale_to: None,
+            transparent_bg: None,
+            segment_edit: Some(SegmentEditSpec {
+                action: SegmentAction::Recolor,
+                target_label: "Cabin".into(),
+                target_box: None,
+                color_hex: Some("#10B981".into()),
+                transform: None,
+            }),
+        })
+        .unwrap();
+        assert_eq!(variant_of(&recolor), OutputVariant::Recolored);
+
+        // Invalid hex rejected
+        let bad_hex = validate_spec(&JobSpec {
+            segment_edit: Some(SegmentEditSpec {
+                action: SegmentAction::Recolor,
+                target_label: "Cabin".into(),
+                target_box: None,
+                color_hex: Some("not-a-hex".into()),
+                transform: None,
+            }),
+            ..recolor.clone()
+        });
+        assert!(bad_hex.is_err());
+
+        // SpatialTransform accepted & variant is Transformed
+        let tr = validate_spec(&JobSpec {
+            segment_edit: Some(SegmentEditSpec {
+                action: SegmentAction::Transform,
+                target_label: "Cabin".into(),
+                target_box: Some(ImageSegmentBox {
+                    id: "seg-0".into(),
+                    label: "Cabin".into(),
+                    x_pm: 300,
+                    y_pm: 400,
+                    w_pm: 200,
+                    h_pm: 200,
+                }),
+                color_hex: None,
+                transform: Some(SpatialTransform {
+                    dx_pm: 120,
+                    dy_pm: -50,
+                    scale_pct: 125,
+                    rotation_deg: 15,
+                }),
+            }),
+            ..recolor
+        })
+        .unwrap();
+        assert_eq!(variant_of(&tr), OutputVariant::Transformed);
     }
 }

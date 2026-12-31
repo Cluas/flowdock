@@ -1,8 +1,10 @@
 use crate::problem::ApiProblem;
 use async_trait::async_trait;
-use flowdock_domain::{ApiScope, JobMode, VoiceChoice};
+use flowdock_domain::{
+    ApiScope, ImageUpscaleTarget, JobMode, SegmentEditSpec, ThinkingLevel, VoiceChoice,
+};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -150,6 +152,67 @@ pub struct CharacterUpdateInput {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct WorkspaceEvent {
+    pub seq: u64,
+    pub ts: i64,
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub job_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stage: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub progress: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action_required: Option<Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageEditInput {
+    #[serde(alias = "output_id")]
+    pub output_id: String,
+    pub prompt: String,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub aspect: Option<String>,
+    #[serde(default)]
+    pub resolution: Option<String>,
+    #[serde(default, alias = "thinking_level")]
+    pub thinking_level: Option<ThinkingLevel>,
+    #[serde(default, alias = "transparent_bg")]
+    pub transparent_bg: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LayerEditInput {
+    #[serde(alias = "output_id")]
+    pub output_id: String,
+    #[serde(default)]
+    pub prompt: String,
+    #[serde(alias = "segment_edit")]
+    pub segment_edit: SegmentEditSpec,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub resolution: Option<String>,
+    #[serde(default, alias = "thinking_level")]
+    pub thinking_level: Option<ThinkingLevel>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct JobCreateInput {
     pub mode: JobMode,
     pub prompt: String,
@@ -158,12 +221,21 @@ pub struct JobCreateInput {
     #[serde(default = "default_count")]
     pub count: u8,
     pub resolution: Option<String>,
+    #[serde(alias = "duration_sec")]
     pub duration_sec: Option<u8>,
+    #[serde(alias = "start_image")]
     pub start_image: Option<String>,
+    #[serde(alias = "end_image")]
     pub end_image: Option<String>,
+    #[serde(alias = "ref_images")]
     pub ref_images: Option<Vec<String>>,
     pub characters: Option<Vec<String>>,
+    #[serde(alias = "edit_video")]
     pub edit_video: Option<String>,
+    #[serde(default, alias = "thinking_level")]
+    pub thinking_level: Option<ThinkingLevel>,
+    #[serde(default, alias = "transparent_bg")]
+    pub transparent_bg: Option<bool>,
 }
 
 fn default_count() -> u8 {
@@ -245,6 +317,56 @@ pub trait ApiOps: Send + Sync + 'static {
         output_id: &str,
         idempotency_key: &str,
     ) -> Result<CreatedResult<Value>, ApiProblem>;
+    async fn upscale_with_target(
+        &self,
+        caller: &Caller,
+        output_id: &str,
+        _target: Option<ImageUpscaleTarget>,
+        idempotency_key: &str,
+    ) -> Result<CreatedResult<Value>, ApiProblem> {
+        self.upscale(caller, output_id, idempotency_key).await
+    }
+    async fn edit_image(
+        &self,
+        _caller: &Caller,
+        _input: ImageEditInput,
+        _idempotency_key: &str,
+    ) -> Result<CreatedResult<Value>, ApiProblem> {
+        Err(ApiProblem::not_found("Image edit not supported by this backend"))
+    }
+    async fn detect_objects(
+        &self,
+        _caller: &Caller,
+        _output_id: &str,
+    ) -> Result<Value, ApiProblem> {
+        Err(ApiProblem::not_found("Object detection not supported by this backend"))
+    }
+    async fn layer_edit(
+        &self,
+        _caller: &Caller,
+        _input: LayerEditInput,
+        _idempotency_key: &str,
+    ) -> Result<CreatedResult<Value>, ApiProblem> {
+        Err(ApiProblem::not_found("NB3 layer edit not supported by this backend"))
+    }
+    fn subscribe_events(&self) -> Option<tokio::sync::broadcast::Receiver<WorkspaceEvent>> {
+        None
+    }
+    async fn poll_events(
+        &self,
+        _caller: &Caller,
+        cursor: u64,
+        _timeout_sec: u64,
+    ) -> Result<Value, ApiProblem> {
+        Ok(json!({ "cursor": cursor, "events": [] }))
+    }
+    async fn read_resource(
+        &self,
+        _caller: &Caller,
+        _uri: &str,
+    ) -> Result<Option<Value>, ApiProblem> {
+        Ok(None)
+    }
     async fn output_file(
         &self,
         caller: &Caller,

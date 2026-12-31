@@ -49,8 +49,9 @@ pub fn open_api_document(port: u16, version: &str, remote_base: Option<&str>) ->
         "paths": {
             "/v1/health": { "get": { "summary": "Health check", "security": [], "responses": { "200": { "description": "OK" } } } },
             "/v1/openapi.json": { "get": { "summary": "OpenAPI 3.1 schema", "security": [], "responses": { "200": { "description": "OpenAPI JSON" } } } },
-            "/v1/status": { "get": { "summary": "Profiles, queue, and credits (scope: read)", "responses": { "200": { "description": "Status" }, "401": common_errors["401"], "403": common_errors["403"], "429": common_errors["429"] } } },
-            "/v1/models": { "get": { "summary": "Supported models and credit prices (scope: read)", "responses": { "200": { "description": "Models" } } } },
+            "/v1/status": { "get": { "summary": "Profiles, queue, credits, eventCursor, and actionRequired (scope: read)", "responses": { "200": { "description": "Status" }, "401": common_errors["401"], "403": common_errors["403"], "429": common_errors["429"] } } },
+            "/v1/events": { "get": { "summary": "Server-Sent Events (SSE) stream of job progress, completions, and needs_human alerts (?cursor=<seq>&once=1, scope: read)", "responses": { "200": { "description": "text/event-stream" } } } },
+            "/v1/models": { "get": { "summary": "Supported models, 15 image aspect ratios, NB3 capabilities, and credit prices (scope: read)", "responses": { "200": { "description": "Models" } } } },
             "/v1/voices": { "get": { "summary": "30 preset voices (scope: read)", "responses": { "200": { "description": "Voices" } } } },
             "/v1/characters": {
                 "get": { "summary": "List characters (scope: read)", "responses": { "200": { "description": "Characters" } } },
@@ -70,8 +71,10 @@ pub fn open_api_document(port: u16, version: &str, remote_base: Option<&str>) ->
             "/v1/jobs/{id}/wait": { "get": { "summary": "Long-poll job up to 50s (scope: read)", "responses": { "200": { "description": "Job" } } } },
             "/v1/jobs/{id}/cancel": { "post": { "summary": "Cancel job (scope: generate)", "responses": { "200": { "description": "Cancelled" } } } },
             "/v1/outputs/{id}/extend": { "post": { "summary": "Extend video (scope: generate, requires Idempotency-Key)", "responses": { "201": { "description": "Queued" } } } },
-            "/v1/outputs/{id}/edit": { "post": { "summary": "Edit video (scope: generate, requires Idempotency-Key)", "responses": { "201": { "description": "Queued" } } } },
-            "/v1/outputs/{id}/upscale": { "post": { "summary": "Upscale output (scope: generate, requires Idempotency-Key)", "responses": { "201": { "description": "Queued" } } } },
+            "/v1/outputs/{id}/edit": { "post": { "summary": "Edit video or image (scope: generate, requires Idempotency-Key)", "responses": { "201": { "description": "Queued" } } } },
+            "/v1/outputs/{id}/upscale": { "post": { "summary": "Upscale video (720p/1080p) or image (optional target: 2k|4k|8k) (scope: generate, requires Idempotency-Key)", "responses": { "201": { "description": "Queued" } } } },
+            "/v1/outputs/{id}/segments": { "get": { "summary": "Detect or fetch Nano Banana 3 object segments on an image output (?refresh=1, scope: read)", "responses": { "200": { "description": "Segments" } } } },
+            "/v1/outputs/{id}/layer": { "post": { "summary": "Run Nano Banana 3 layer/spatial control (edit, remove_background, extract_layer, recolor, remove_object, transform) (scope: generate, requires Idempotency-Key)", "responses": { "201": { "description": "Queued" } } } },
             "/v1/outputs/{id}/content": { "get": { "summary": "Download output file with Range support (scope: read or signed link)", "responses": { "200": { "description": "File" }, "206": { "description": "Partial content" } } } }
         }
     })

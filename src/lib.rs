@@ -1,7 +1,8 @@
 //! FlowDock native Rust bridge exposed to NSH TSX via `flowdock/native`.
 
 use flowdock_domain::{
-    ApiKeyDraft, ChromeMode, FollowUpKind, LiveInput, ProfileInput, RemoteMode, Settings,
+    ApiKeyDraft, ChromeMode, FollowUpKind, ImageUpscaleTarget, LiveInput, ProfileInput, RemoteMode,
+    SegmentEditSpec, Settings, ThinkingLevel,
 };
 use flowdock_service::{BatchJobInput, ServiceConfig, ServiceEvent, StudioService};
 use nsh_core::prelude::*;
@@ -454,20 +455,91 @@ async fn dispatch_action(
                 index: u32,
                 kind: FollowUpKind,
                 prompt: String,
+                #[serde(default)]
+                model: Option<String>,
+                #[serde(default)]
+                duration_sec: Option<u8>,
+                #[serde(default)]
+                aspect: Option<String>,
+                #[serde(default)]
+                resolution: Option<String>,
+                #[serde(default)]
+                thinking_level: Option<ThinkingLevel>,
+                #[serde(default)]
+                transparent_bg: Option<bool>,
             }
             let args: Args = serde_json::from_value(payload).map_err(|e| e.to_string())?;
             let job = svc
-                .follow_up_output_internal(
+                .follow_up_output_with_nb3_options(
                     &args.job_id,
                     args.index,
                     args.kind,
                     &args.prompt,
+                    args.model,
+                    args.duration_sec,
+                    args.aspect,
+                    args.resolution,
+                    args.thinking_level,
+                    args.transparent_bg,
                     "ui".into(),
                     None,
                     None,
                 )
                 .map_err(|e| e.to_string())?;
             serde_json::to_value(job).map_err(|e| e.to_string())?
+        }
+        "upscaleImageOutput" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Args {
+                job_id: String,
+                index: u32,
+                target: ImageUpscaleTarget,
+            }
+            let args: Args = serde_json::from_value(payload).map_err(|e| e.to_string())?;
+            let job = svc
+                .upscale_image_output(&args.job_id, args.index, args.target, "ui".into())
+                .map_err(|e| e.to_string())?;
+            serde_json::to_value(job).map_err(|e| e.to_string())?
+        }
+        "segmentEditOutput" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Args {
+                job_id: String,
+                index: u32,
+                #[serde(default)]
+                prompt: String,
+                segment_edit: SegmentEditSpec,
+                #[serde(default)]
+                model: Option<String>,
+                #[serde(default)]
+                resolution: Option<String>,
+                #[serde(default)]
+                thinking_level: Option<ThinkingLevel>,
+            }
+            let args: Args = serde_json::from_value(payload).map_err(|e| e.to_string())?;
+            let job = svc
+                .segment_edit_output(
+                    &args.job_id,
+                    args.index,
+                    &args.prompt,
+                    args.segment_edit,
+                    args.model,
+                    args.resolution,
+                    args.thinking_level,
+                    "ui".into(),
+                )
+                .map_err(|e| e.to_string())?;
+            serde_json::to_value(job).map_err(|e| e.to_string())?
+        }
+        "inspectImageSegments" => {
+            let oid = str_field(&payload, "outputId")?;
+            let segs = svc
+                .inspect_image_segments(&oid)
+                .await
+                .map_err(|e| e.to_string())?;
+            serde_json::to_value(segs).map_err(|e| e.to_string())?
         }
         "upscaleOutput" => {
             #[derive(Deserialize)]

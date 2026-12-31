@@ -1,6 +1,7 @@
 import { Text, View, type JSX, type ViewStyle } from "nsh";
 import { Button, Dialog, Input, Switch } from "nsh/base";
 import type { AssetRecord, ToastNotice } from "../bridge";
+import { t } from "../i18n";
 import { Icon, type IconName } from "./icons";
 import { MICRO_LABEL, SMOOTH_TRANSITION, STUDIO, TABULAR_NUMS } from "./theme";
 
@@ -16,10 +17,11 @@ export type ScreenId =
 export interface StudioDraft {
   id: number;
   prompt?: string;
-  mode?: "image" | "video_text" | "video_frames" | "video_ingredients";
+  mode?: "image" | "image_edit" | "video_text" | "video_frames" | "video_ingredients";
   model?: string;
   aspect?: string;
   startAsset?: AssetRecord | null;
+  refAssets?: AssetRecord[] | null;
 }
 
 export const AVATAR_COLORS = [
@@ -66,33 +68,39 @@ export function formatTimeAgo(ts: number | null | undefined): string {
   if (!ts) return "—";
   const diff = Math.max(0, Date.now() - ts);
   const sec = Math.floor(diff / 1000);
-  if (sec < 60) return `${sec}s ago`;
+  if (sec < 60) return t("common.time.secAgo", { n: sec });
   const min = Math.floor(sec / 60);
-  if (min < 60) return `${min}m ago`;
+  if (min < 60) return t("common.time.minAgo", { n: min });
   const hr = Math.floor(min / 60);
-  if (hr < 24) return `${hr}h ago`;
+  if (hr < 24) return t("common.time.hrAgo", { n: hr });
   const day = Math.floor(hr / 24);
-  return `${day}d ago`;
+  return t("common.time.dayAgo", { n: day });
 }
 
 export function modeLabel(mode: string): string {
   switch (mode) {
     case "image":
-      return "Image";
+      return t("mode.image");
+    case "image_edit":
+      return t("mode.image_edit");
+    case "image_upscale":
+      return t("mode.image_upscale");
+    case "image_segment":
+      return t("mode.image_segment");
     case "video_text":
-      return "Text to Video";
+      return t("mode.video_text");
     case "video_frames":
-      return "Frames to Video";
+      return t("mode.video_frames");
     case "video_ingredients":
-      return "Ingredients";
+      return t("mode.video_ingredients");
     case "video_extend":
-      return "Extend Video";
+      return t("mode.video_extend");
     case "video_edit":
-      return "Edit Video";
+      return t("mode.video_edit");
     case "video_upscale":
-      return "Upscale";
+      return t("mode.video_upscale");
     case "character_sync":
-      return "Character Sync";
+      return t("mode.character_sync");
     default:
       return mode;
   }
@@ -101,29 +109,29 @@ export function modeLabel(mode: string): string {
 export function stageLabel(stage: string | null | undefined): string {
   switch (stage) {
     case "waiting":
-      return "Waiting";
+      return t("stage.waiting");
     case "opening":
-      return "Starting Browser";
+      return t("stage.opening");
     case "project":
-      return "Opening Project";
+      return t("stage.project");
     case "settings":
-      return "Configuring Model";
+      return t("stage.settings");
     case "assets":
-      return "Uploading Assets";
+      return t("stage.assets");
     case "images":
-      return "Attaching Frames";
+      return t("stage.images");
     case "prompt":
-      return "Entering Prompt";
+      return t("stage.prompt");
     case "price":
-      return "Checking Credits";
+      return t("stage.price");
     case "submitting":
-      return "Submitting";
+      return t("stage.submitting");
     case "generating":
-      return "Generating";
+      return t("stage.generating");
     case "downloading":
-      return "Downloading";
+      return t("stage.downloading");
     default:
-      return stage ?? "Queued";
+      return stage ?? t("stage.queued");
   }
 }
 
@@ -940,7 +948,7 @@ export function ModalDialog(props: {
             </If>
           </View>
           <ActionButton
-            label="Close"
+            label={t("common.close")}
             icon="close"
             size="xs"
             variant="ghost"

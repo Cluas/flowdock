@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 360" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="960" y2="360" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0B0C10"/>
+      <stop offset="100%" stop-color="#11131A"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#6E72F3"/>
+      <stop offset="100%" stop-color="#A5B4FC"/>
+    </linearGradient>
+    <linearGradient id="card" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#171A24"/>
+      <stop offset="100%" stop-color="#12141C"/>
+    </linearGradient>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 2 L 8 5 L 1 8 z" fill="#6E72F3"/>
+    </marker>
+    <marker id="arrowMuted" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 1 2 L 8 5 L 1 8 z" fill="#64748B"/>
+    </marker>
+  </defs>
+
+  <rect width="960" height="360" rx="18" fill="url(#bg)" stroke="#232736" stroke-width="1.5"/>
+
+  <!-- Column 1: Clients -->
+  <text x="44" y="42" fill="#94A3B8" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif" font-size="11" font-weight="600" letter-spacing="1.2">SURFACES &amp; AGENTS</text>
+
+  <rect x="44" y="58" width="210" height="108" rx="12" fill="url(#card)" stroke="#2B3042" stroke-width="1.2"/>
+  <text x="62" y="84" fill="#F8FAFC" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="14" font-weight="650">FlowDock Desktop</text>
+  <text x="62" y="104" fill="#94A3B8" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5">Native macOS AppKit (NSH)</text>
+  <text x="62" y="124" fill="#A5B4FC" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11">Studio · NB3 Layers · Spatial</text>
+  <text x="62" y="144" fill="#64748B" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="10.5">EN · 简体中文 · 繁體中文 · 日本語</text>
+
+  <rect x="44" y="188" width="210" height="122" rx="12" fill="url(#card)" stroke="#2B3042" stroke-width="1.2"/>
+  <text x="62" y="214" fill="#F8FAFC" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="14" font-weight="650">AI Coding Agents</text>
+  <text x="62" y="234" fill="#94A3B8" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5">Claude Code · Codex · Cursor</text>
+  <text x="62" y="252" fill="#94A3B8" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5">Antigravity · Custom Scripts</text>
+  <rect x="62" y="268" width="174" height="24" rx="6" fill="#1C2030" stroke="#313752"/>
+  <text x="72" y="284" fill="#C7D2FE" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="10.5">127.0.0.1:47831/mcp</text>
+
+  <!-- Column 2: Rust Core -->
+  <text x="318" y="42" fill="#A5B4FC" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif" font-size="11" font-weight="600" letter-spacing="1.2">FLOWDOCK RUST CORE (8 CRATES)</text>
+
+  <rect x="318" y="58" width="292" height="252" rx="14" fill="url(#card)" stroke="url(#accent)" stroke-width="1.5"/>
+  <text x="338" y="86" fill="#F8FAFC" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="15" font-weight="700">Local-First Engine &amp; Gateway</text>
+  <text x="338" y="106" fill="#94A3B8" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5">Zero Electron · Single Native Runtime</text>
+
+  <rect x="338" y="122" width="252" height="36" rx="8" fill="#1B1F2E" stroke="#2D3348"/>
+  <text x="352" y="144" fill="#E2E8F0" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12" font-weight="600">REST /v1/* &amp; MCP Gateway</text>
+  <text x="515" y="144" fill="#818CF8" font-family="ui-monospace, Menlo, monospace" font-size="10.5">OAuth · Keys</text>
+
+  <rect x="338" y="168" width="252" height="36" rx="8" fill="#1B1F2E" stroke="#2D3348"/>
+  <text x="352" y="190" fill="#E2E8F0" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12" font-weight="600">SQLite WAL + Never-Resubmit Queue</text>
+
+  <rect x="338" y="214" width="252" height="36" rx="8" fill="#1B1F2E" stroke="#2D3348"/>
+  <text x="352" y="236" fill="#E2E8F0" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12" font-weight="600">Keychain Vault + Fail-Closed Proxy</text>
+
+  <rect x="338" y="260" width="252" height="36" rx="8" fill="#1B1F2E" stroke="#2D3348"/>
+  <text x="352" y="282" fill="#E2E8F0" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="12" font-weight="600">Media Pipeline (Alpha · Logo · FFmpeg)</text>
+
+  <!-- Column 3: Invisible Engine & Flow Ultra -->
+  <text x="674" y="42" fill="#94A3B8" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif" font-size="11" font-weight="600" letter-spacing="1.2">ISOLATED EXECUTION</text>
+
+  <rect x="674" y="58" width="242" height="108" rx="12" fill="url(#card)" stroke="#2B3042" stroke-width="1.2"/>
+  <text x="692" y="84" fill="#F8FAFC" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="14" font-weight="650">Invisible Engine Pool</text>
+  <text x="692" y="104" fill="#94A3B8" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5">Per-account profile &amp; SOCKS5/HTTP</text>
+  <text x="692" y="124" fill="#34D399" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11">FD 3/4 Pipe CDP · Embedded CEF</text>
+  <text x="692" y="144" fill="#64748B" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="10.5">LightWatch HTTP/2 · Idle Reap</text>
+
+  <rect x="674" y="188" width="242" height="122" rx="12" fill="url(#card)" stroke="#2B3042" stroke-width="1.2"/>
+  <text x="692" y="214" fill="#F8FAFC" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="14" font-weight="650">Google Flow Ultra</text>
+  <text x="692" y="236" fill="#C7D2FE" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5">Nano Banana 3 · 1K–8K · 15 Ratios</text>
+  <text x="692" y="256" fill="#34D399" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5">RGBA Alpha · Layers · Spatial Drag</text>
+  <text x="692" y="276" fill="#94A3B8" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="11.5">Omni 1.2 Flash · Veo 3.1 Edit/Extend</text>
+  <text x="692" y="296" fill="#64748B" font-family="-apple-system, BlinkMacSystemFont, sans-serif" font-size="10.5">30 Studio Voices · Cast Sync</text>
+
+  <!-- Connectors -->
+  <path d="M 254 112 L 312 112" stroke="#6E72F3" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <path d="M 254 248 L 312 248" stroke="#6E72F3" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <path d="M 610 112 L 668 112" stroke="#6E72F3" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <path d="M 795 166 L 795 182" stroke="#64748B" stroke-width="1.8" marker-end="url(#arrowMuted)"/>
+</svg>

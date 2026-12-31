@@ -3,35 +3,38 @@ import { Button } from "nsh/base";
 import { isAvailable as desktopAvailable, titleBar } from "nsh/desktop";
 import appIcon from "../../assets/icon.png";
 import type { FlowDockBridge, Profile } from "../bridge";
+import { t, type I18nKey } from "../i18n";
 import { Icon } from "./icons";
 import { AvatarBadge, type ScreenId } from "./primitives";
 import { MICRO_LABEL, SMOOTH_TRANSITION, STUDIO, TABULAR_NUMS } from "./theme";
 
 interface NavItem {
   id: ScreenId;
-  label: string;
+  labelKey: I18nKey;
   shortcut: string;
 }
 
 const NAV_ITEMS: readonly NavItem[] = [
-  { id: "studio", label: "Studio", shortcut: "⌘1" },
-  { id: "queue", label: "Queue", shortcut: "⌘2" },
-  { id: "library", label: "Library", shortcut: "⌘3" },
-  { id: "profiles", label: "Profiles", shortcut: "⌘4" },
-  { id: "browsers", label: "Browsers", shortcut: "⌘5" },
-  { id: "characters", label: "Characters", shortcut: "⌘6" },
-  { id: "settings", label: "Settings", shortcut: "⌘7" },
+  { id: "studio", labelKey: "nav.studio", shortcut: "⌘1" },
+  { id: "queue", labelKey: "nav.queue", shortcut: "⌘2" },
+  { id: "library", labelKey: "nav.library", shortcut: "⌘3" },
+  { id: "profiles", labelKey: "nav.profiles", shortcut: "⌘4" },
+  { id: "characters", labelKey: "nav.characters", shortcut: "⌘5" },
+  { id: "settings", labelKey: "nav.settings", shortcut: "⌘6" },
 ];
 
 function workerSubtitle(p: Profile): string {
   if (p.chrome.state === "running") {
-    if (p.chrome.controlMode === "needs_human") return "Needs human";
-    if (p.chrome.controlMode === "human_takeover") return "Human control";
-    return p.chrome.parked ? "Running · Parked" : "Running · Live";
+    if (p.chrome.controlMode === "needs_human") return t("worker.verificationNeeded");
+    if (p.chrome.controlMode === "human_takeover") return t("worker.manualControl");
+    return t("worker.engineActive");
   }
-  if (p.chrome.state === "starting") return "Starting…";
-  if (p.chrome.state === "error") return "Engine error";
-  return p.session.state === "signed_in" ? "Signed in" : "Stopped";
+  if (p.chrome.state === "starting") return t("worker.wakingEngine");
+  if (p.chrome.state === "error") return t("worker.connectionIssue");
+  if (p.session.state === "signed_in") {
+    return p.flow.credits != null ? `${p.flow.credits.toLocaleString()} ${t("common.cr")}` : t("worker.ready");
+  }
+  return t("worker.signInRequired");
 }
 
 function workerDotColor(p: Profile): string {
@@ -157,7 +160,7 @@ export function Sidebar(props: {
                 numberOfLines: 1,
               }}
             >
-              Google Flow Studio
+              {t("app.subtitle")}
             </Text>
           </View>
         </View>
@@ -212,7 +215,7 @@ export function Sidebar(props: {
                         color: active() ? STUDIO.textPrimary : STUDIO.textSecondary,
                       }}
                     >
-                      {item().label}
+                      {t(item().labelKey)}
                     </Text>
                   </View>
 
@@ -282,7 +285,7 @@ export function Sidebar(props: {
           }}
         />
 
-        {/* Profiles Strip */}
+        {/* Accounts & Quota Strip */}
         <View style={{ flex: 1, minHeight: 0, gap: 6 }}>
           <View
             style={{
@@ -292,7 +295,7 @@ export function Sidebar(props: {
               paddingHorizontal: 6,
             }}
           >
-            <Text style={MICRO_LABEL}>PROFILES</Text>
+            <Text style={MICRO_LABEL}>{t("nav.accountsHeader")}</Text>
             <If when={props.bridge.snapshot().profiles.length > 0}>
               <Text
                 style={{
@@ -303,7 +306,8 @@ export function Sidebar(props: {
                   ...TABULAR_NUMS,
                 }}
               >
-                {liveProfilesCount()}/{props.bridge.snapshot().profiles.length}
+                {props.bridge.snapshot().profiles.filter((p) => p.session.state === "signed_in").length}/
+                {props.bridge.snapshot().profiles.length}
               </Text>
             </If>
           </View>
@@ -321,18 +325,19 @@ export function Sidebar(props: {
                       paddingVertical: 4,
                     }}
                   >
-                    No profiles yet
+                    {t("nav.noAccounts")}
                   </Text>
                 }
               >
                 <Each of={sortedProfiles()} key={(p) => p.id}>
                   {(p) => {
                     const isRunning = () => p().chrome.state === "running";
+                    const needsRescue = () => p().chrome.controlMode === "needs_human";
                     const dotColor = () => workerDotColor(p());
                     return (
                       <Button
                         onPress={() => {
-                          if (isRunning()) {
+                          if (needsRescue()) {
                             props.onOpenBrowser(p());
                           } else {
                             props.onNavigate("profiles");
@@ -402,26 +407,92 @@ export function Sidebar(props: {
           </Scroll>
         </View>
 
-        {/* Bottom Footer */}
+        {/* Quiet Engine Status & Version Footer (On-Demand Engine Diagnostics) */}
         <View
           style={{
             paddingTop: 10,
-            paddingHorizontal: 6,
+            paddingHorizontal: 2,
             borderTopWidth: 1,
             borderTopColor: STUDIO.borderSubtle,
-            flexDirection: "row",
-            alignItems: "center",
+            gap: 6,
           }}
         >
-          <Text
+          <Button
+            testID="nav-browsers"
+            selected={props.screen() === "browsers"}
+            onPress={() => props.onNavigate("browsers")}
             style={{
-              fontSize: 11,
-              color: STUDIO.textTertiary,
-              ...TABULAR_NUMS,
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "space-between",
+              paddingHorizontal: 8,
+              paddingVertical: 6,
+              borderRadius: 8,
+              borderCurve: "continuous",
+              borderWidth: 1,
+              cursor: "pointer",
+              backgroundColor:
+                badges().browsers?.tone === "warn"
+                  ? STUDIO.tones.warn.bg
+                  : props.screen() === "browsers"
+                    ? STUDIO.surfaceRaised
+                    : "transparent",
+              borderColor:
+                badges().browsers?.tone === "warn"
+                  ? STUDIO.tones.warn.border
+                  : props.screen() === "browsers"
+                    ? STUDIO.borderStrong
+                    : "transparent",
+              ...SMOOTH_TRANSITION,
+            }}
+            hoverStyle={{
+              backgroundColor:
+                badges().browsers?.tone === "warn"
+                  ? STUDIO.tones.warn.bg
+                  : "rgba(255, 255, 255, 0.045)",
             }}
           >
-            v{props.bridge.snapshot().env.version} · {props.bridge.snapshot().env.platform}
-          </Text>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
+              <View
+                style={{
+                  width: 6,
+                  height: 6,
+                  borderRadius: 3,
+                  backgroundColor:
+                    badges().browsers?.tone === "warn"
+                      ? STUDIO.tones.warn.dot
+                      : liveProfilesCount() > 0
+                        ? STUDIO.tones.success.dot
+                        : "rgba(255, 255, 255, 0.24)",
+                }}
+              />
+              <Text
+                style={{
+                  fontSize: 11.5,
+                  fontWeight: "500",
+                  color:
+                    badges().browsers?.tone === "warn"
+                      ? STUDIO.tones.warn.fg
+                      : STUDIO.textTertiary,
+                }}
+              >
+                {badges().browsers?.tone === "warn"
+                  ? t("worker.verificationNeeded")
+                  : liveProfilesCount() > 0
+                    ? t("engine.activeCount", { n: liveProfilesCount() })
+                    : t("engine.ready")}
+              </Text>
+            </View>
+            <Text
+              style={{
+                fontSize: 10.5,
+                color: STUDIO.textTertiary,
+                ...TABULAR_NUMS,
+              }}
+            >
+              v{props.bridge.snapshot().env.version}
+            </Text>
+          </Button>
         </View>
       </View>
     </View>

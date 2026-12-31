@@ -54,6 +54,8 @@ async fn service_profile_queue_and_live_api_mcp() {
             ref_images: None,
             characters: None,
             edit_video: None,
+            thinking_level: None,
+            transparent_bg: None,
             prompts: vec!["Paper boat in rain".into()],
             profile_ids: vec![p.id.clone()],
             distribute: "spread".into(),
@@ -124,7 +126,7 @@ async fn service_profile_queue_and_live_api_mcp() {
     let status_json: Value = serde_json::from_slice(&body_bytes).unwrap();
     assert_eq!(status_json["profiles"]["total"], 1);
 
-    // POST /mcp tools/list -> 14 tools
+    // POST /mcp tools/list -> 18 tools
     let mcp_req = json!({
         "jsonrpc": "2.0",
         "id": 1,
@@ -148,12 +150,12 @@ async fn service_profile_queue_and_live_api_mcp() {
     assert_eq!(mcp_res.status(), StatusCode::OK);
     let mcp_bytes = mcp_res.into_body().collect().await.unwrap().to_bytes();
     let mcp_json: Value = serde_json::from_slice(&mcp_bytes).unwrap();
-    assert_eq!(mcp_json["result"]["tools"].as_array().unwrap().len(), 14);
+    assert_eq!(mcp_json["result"]["tools"].as_array().unwrap().len(), 18);
 
     // Verify audit entries were recorded in SQLite (P1-1)
     assert!(!svc.list_api_audit().unwrap().is_empty());
 
-    // Verify VideoExtend/VideoEdit fail closed at enqueue time (P0-1)
+    // Verify VideoExtend without a source fails closed at enqueue time
     let extend_res = svc.add_batch_jobs(BatchJobInput {
         mode: JobMode::VideoExtend,
         model: "omni-1.2-flash".into(),
@@ -166,12 +168,565 @@ async fn service_profile_queue_and_live_api_mcp() {
         ref_images: None,
         characters: None,
         edit_video: None,
+        thinking_level: None,
+        transparent_bg: None,
         prompts: vec!["extend shot".into()],
         profile_ids: vec![p.id.clone()],
         distribute: "spread".into(),
         origin: None,
     });
     assert!(extend_res.is_err());
+
+    // Verify native follow-up ImageEdit, VideoEdit, and VideoExtend link parent_output_id cleanly
+    let img_parent_id = Uuid::new_v4().to_string();
+    let img_out_id = Uuid::new_v4().to_string();
+    let now_f = chrono::Utc::now().timestamp_millis();
+    let img_spec = flowdock_domain::validate_spec(&flowdock_domain::JobSpec {
+        mode: JobMode::Image,
+        prompt: "alpine cabin".into(),
+        model: "nano-banana-2.1".into(),
+        aspect: "16:9".into(),
+        count: 1,
+        resolution: None,
+        duration_sec: None,
+        start_image: None,
+        end_image: None,
+        ref_images: None,
+        characters: None,
+        source: None,
+        upscale_to: None,
+        edit_video: None,
+        thinking_level: None,
+        image_upscale_to: None,
+        transparent_bg: None,
+        segment_edit: None,
+    })
+    .unwrap();
+    svc.queue
+        .enqueue(&[flowdock_store::NewJob {
+            id: img_parent_id.clone(),
+            batch_id: "b-parent".into(),
+            profile_id: Some(p.id.clone()),
+            pool: vec![p.id.clone()],
+            pinned: true,
+            spec: img_spec,
+            estimate: 0,
+            owner: "ui".into(),
+            turn_id: None,
+            idempotency_key: None,
+            request_hash: None,
+            parent_output_id: None,
+            origin: None,
+            owner_label: None,
+            character_ids: None,
+        }])
+        .unwrap();
+    svc.store
+        .update_job(
+            &img_parent_id,
+            &flowdock_store::JobPatch {
+                status: Some(JobStatus::Done),
+                flow_refs: Some(Some(flowdock_domain::FlowRefs {
+                    project_id: "11111111-1111-1111-1111-111111111111".into(),
+                    outputs: vec![flowdock_domain::FlowOutputRef {
+                        media_id: "22222222-2222-2222-2222-222222222222".into(),
+                        item_id: Some("33333333-3333-3333-3333-333333333333".into()),
+                    }],
+                    scene_id: None,
+                })),
+                finished_at: Some(Some(now_f)),
+                updated_at: now_f,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    svc.store
+        .insert_output(&flowdock_store::OutputRecord {
+            id: img_out_id.clone(),
+            job_id: img_parent_id.clone(),
+            index: 0,
+            kind: flowdock_domain::FlowKind::Image,
+            name: "cabin.png".into(),
+            local_path: "/tmp/cabin.png".into(),
+            bytes: 1234,
+            sha256: "abc".into(),
+            mime: "image/png".into(),
+            media_id: "22222222-2222-2222-2222-222222222222".into(),
+            created_at: now_f,
+            project_id: Some("11111111-1111-1111-1111-111111111111".into()),
+            width: Some(1280),
+            height: Some(720),
+            duration_ms: None,
+            variant: flowdock_domain::OutputVariant::Original,
+            favorite: false,
+            deleted_at: None,
+            logo_state: None,
+            logo_note: None,
+            has_original: false,
+            original_path: None,
+            in_flow: true,
+            follow_ups: None,
+            has_alpha: false,
+        })
+        .unwrap();
+    let img_edit_job = svc
+        .follow_up_output_with_options(
+            &img_parent_id,
+            0,
+            flowdock_domain::FollowUpKind::Edit,
+            "add northern lights",
+            Some("nano-banana-3".into()),
+            None,
+            "ui".into(),
+            None,
+            None,
+        )
+        .unwrap();
+    assert_eq!(img_edit_job.spec.mode, JobMode::ImageEdit);
+    assert_eq!(img_edit_job.spec.model, "nano-banana-3");
+    assert_eq!(img_edit_job.parent_output_id.as_deref(), Some(img_out_id.as_str()));
+    assert_eq!(
+        img_edit_job.spec.source.as_ref().unwrap().item_id,
+        "33333333-3333-3333-3333-333333333333"
+    );
+
+    // Verify NB3 ImageUpscale (4K/8K), ImageSegment (RemoveBG/Recolor/Transform), and snapshot segment hydration
+    let up_job = svc
+        .upscale_image_output(
+            &img_parent_id,
+            0,
+            flowdock_domain::ImageUpscaleTarget::K8,
+            "ui".into(),
+        )
+        .unwrap();
+    assert_eq!(up_job.spec.mode, JobMode::ImageUpscale);
+    assert_eq!(
+        up_job.spec.image_upscale_to,
+        Some(flowdock_domain::ImageUpscaleTarget::K8)
+    );
+    assert_eq!(up_job.parent_output_id.as_deref(), Some(img_out_id.as_str()));
+
+    let seg_job = svc
+        .segment_edit_output(
+            &img_parent_id,
+            0,
+            "",
+            flowdock_domain::SegmentEditSpec {
+                action: flowdock_domain::SegmentAction::Transform,
+                target_label: "Cabin".into(),
+                target_box: Some(flowdock_domain::ImageSegmentBox {
+                    id: "seg-0".into(),
+                    label: "Cabin".into(),
+                    x_pm: 300,
+                    y_pm: 420,
+                    w_pm: 250,
+                    h_pm: 280,
+                }),
+                color_hex: None,
+                transform: Some(flowdock_domain::SpatialTransform {
+                    dx_pm: 80,
+                    dy_pm: -40,
+                    scale_pct: 120,
+                    rotation_deg: 12,
+                }),
+            },
+            Some("nano-banana-3".into()),
+            Some("2k".into()),
+            Some(flowdock_domain::ThinkingLevel::High),
+            "ui".into(),
+        )
+        .unwrap();
+    assert_eq!(seg_job.spec.mode, JobMode::ImageSegment);
+    assert_eq!(seg_job.spec.resolution.as_deref(), Some("2k"));
+    assert_eq!(
+        seg_job.spec.thinking_level,
+        Some(flowdock_domain::ThinkingLevel::High)
+    );
+    assert_eq!(seg_job.parent_output_id.as_deref(), Some(img_out_id.as_str()));
+
+    svc.store
+        .set_output_segments(
+            &img_out_id,
+            &[flowdock_domain::ImageSegmentBox {
+                id: "seg-0".into(),
+                label: "Cabin".into(),
+                x_pm: 300,
+                y_pm: 420,
+                w_pm: 250,
+                h_pm: 280,
+            }],
+            now_f,
+        )
+        .unwrap();
+    let hydrated_snap = svc.snapshot();
+    let parent_job_snap = hydrated_snap
+        .jobs
+        .iter()
+        .find(|j| j.id == img_parent_id)
+        .unwrap();
+    assert_eq!(
+        parent_job_snap.outputs[0]
+            .segments
+            .as_ref()
+            .unwrap()[0]
+            .label,
+        "Cabin"
+    );
+
+    // MCP v2 end-to-end checks on real StudioService (scoped to key_res owner):
+    let mcp_owner = format!("key:{}", key_res.view.id);
+    let mcp_parent_id = Uuid::new_v4().to_string();
+    let mcp_out_id = Uuid::new_v4().to_string();
+    let mcp_spec = flowdock_domain::validate_spec(&flowdock_domain::JobSpec {
+        mode: JobMode::Image,
+        prompt: "mcp alpine cabin".into(),
+        model: "nano-banana-3".into(),
+        aspect: "16:9".into(),
+        count: 1,
+        resolution: Some("2k".into()),
+        duration_sec: None,
+        start_image: None,
+        end_image: None,
+        ref_images: None,
+        characters: None,
+        source: None,
+        upscale_to: None,
+        edit_video: None,
+        thinking_level: Some(flowdock_domain::ThinkingLevel::High),
+        image_upscale_to: None,
+        transparent_bg: None,
+        segment_edit: None,
+    })
+    .unwrap();
+    svc.queue
+        .enqueue(&[flowdock_store::NewJob {
+            id: mcp_parent_id.clone(),
+            batch_id: "b-mcp-parent".into(),
+            profile_id: Some(p.id.clone()),
+            pool: vec![p.id.clone()],
+            pinned: true,
+            spec: mcp_spec,
+            estimate: 0,
+            owner: mcp_owner.clone(),
+            turn_id: None,
+            idempotency_key: None,
+            request_hash: None,
+            parent_output_id: None,
+            origin: Some(flowdock_domain::JobOrigin::Mcp),
+            owner_label: Some("Claude Test".into()),
+            character_ids: None,
+        }])
+        .unwrap();
+    svc.notify_change();
+    svc.store
+        .update_job(
+            &mcp_parent_id,
+            &flowdock_store::JobPatch {
+                status: Some(JobStatus::Done),
+                flow_refs: Some(Some(flowdock_domain::FlowRefs {
+                    project_id: "11111111-1111-1111-1111-111111111111".into(),
+                    outputs: vec![flowdock_domain::FlowOutputRef {
+                        media_id: "44444444-4444-4444-4444-444444444444".into(),
+                        item_id: Some("55555555-5555-5555-5555-555555555555".into()),
+                    }],
+                    scene_id: None,
+                })),
+                finished_at: Some(Some(now_f)),
+                updated_at: now_f,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    svc.store
+        .insert_output(&flowdock_store::OutputRecord {
+            id: mcp_out_id.clone(),
+            job_id: mcp_parent_id.clone(),
+            index: 0,
+            kind: flowdock_domain::FlowKind::Image,
+            name: "mcp_cabin.png".into(),
+            local_path: "/tmp/mcp_cabin.png".into(),
+            bytes: 1234,
+            sha256: "def".into(),
+            mime: "image/png".into(),
+            media_id: "44444444-4444-4444-4444-444444444444".into(),
+            created_at: now_f,
+            project_id: Some("11111111-1111-1111-1111-111111111111".into()),
+            width: Some(1280),
+            height: Some(720),
+            duration_ms: None,
+            variant: flowdock_domain::OutputVariant::Original,
+            favorite: false,
+            deleted_at: None,
+            logo_state: None,
+            logo_note: None,
+            has_original: false,
+            original_path: None,
+            in_flow: true,
+            follow_ups: None,
+            has_alpha: false,
+        })
+        .unwrap();
+    svc.store
+        .set_output_segments(
+            &mcp_out_id,
+            &[flowdock_domain::ImageSegmentBox {
+                id: "seg-0".into(),
+                label: "Cabin".into(),
+                x_pm: 300,
+                y_pm: 420,
+                w_pm: 250,
+                h_pm: 280,
+            }],
+            now_f,
+        )
+        .unwrap();
+    svc.notify_change();
+
+    // 1) flow_poll_events captures ONLY this key's workspace job events with advancing cursor
+    let poll_req = json!({
+        "jsonrpc": "2.0",
+        "id": 101,
+        "method": "tools/call",
+        "params": {
+            "name": "flow_poll_events",
+            "arguments": { "cursor": 0, "timeout_sec": 1 }
+        }
+    });
+    let poll_res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/mcp")
+                .header(header::HOST, "127.0.0.1:47831")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {}", key_res.key))
+                .body(Body::from(poll_req.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(poll_res.status(), StatusCode::OK);
+    let poll_json: Value = serde_json::from_slice(
+        &poll_res.into_body().collect().await.unwrap().to_bytes(),
+    )
+    .unwrap();
+    let events = poll_json["result"]["structuredContent"]["events"]
+        .as_array()
+        .unwrap();
+    assert!(!events.is_empty(), "expected job lifecycle events");
+    assert!(events.iter().all(|e| e["owner"].is_null() || e["owner"].as_str() == Some(mcp_owner.as_str())));
+    assert!(poll_json["result"]["structuredContent"]["cursor"].as_u64().unwrap() >= events.len() as u64);
+
+    // 2) GET /v1/events?cursor=0&once=1 streams SSE frames
+    let sse_events_res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/v1/events?cursor=0&once=1")
+                .header(header::HOST, "127.0.0.1:47831")
+                .header(header::AUTHORIZATION, format!("Bearer {}", key_res.key))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sse_events_res.status(), StatusCode::OK);
+    assert!(sse_events_res
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .starts_with("text/event-stream"));
+    let sse_events_body = String::from_utf8(
+        sse_events_res
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(sse_events_body.contains("event: job_stage"));
+    assert!(sse_events_body.contains("event: job_done"));
+    assert!(sse_events_body.contains("data: "));
+
+    // 3) Dynamic MCP resources: flowdock://queue, flowdock://accounts, flowdock://jobs/{id}
+    for uri in [
+        "flowdock://queue".to_string(),
+        "flowdock://accounts".to_string(),
+        format!("flowdock://jobs/{mcp_parent_id}"),
+    ] {
+        let r_res = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/mcp")
+                    .header(header::HOST, "127.0.0.1:47831")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::AUTHORIZATION, format!("Bearer {}", key_res.key))
+                    .body(Body::from(
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": 102,
+                            "method": "resources/read",
+                            "params": { "uri": uri }
+                        })
+                        .to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_res.status(), StatusCode::OK);
+        let r_json: Value =
+            serde_json::from_slice(&r_res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+        assert!(r_json["error"].is_null(), "resource read failed: {r_json}");
+        let txt = r_json["result"]["contents"][0]["text"].as_str().unwrap();
+        let _: Value = serde_json::from_str(txt).unwrap();
+    }
+
+    // 4) REST GET /v1/outputs/{id}/segments returns cached segments without launching Chrome
+    let seg_rest_res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(&format!("/v1/outputs/{mcp_out_id}/segments"))
+                .header(header::HOST, "127.0.0.1:47831")
+                .header(header::AUTHORIZATION, format!("Bearer {}", key_res.key))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(seg_rest_res.status(), StatusCode::OK);
+    let seg_rest_json: Value = serde_json::from_slice(
+        &seg_rest_res.into_body().collect().await.unwrap().to_bytes(),
+    )
+    .unwrap();
+    assert_eq!(seg_rest_json["objects"][0]["label"], "Cabin");
+    assert_eq!(seg_rest_json["cached"], true);
+
+    // 5) MCP NB3 tools: flow_edit_image, flow_layer_edit, flow_upscale(target="4k")
+    let mcp_edit_res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/mcp")
+                .header(header::HOST, "127.0.0.1:47831")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {}", key_res.key))
+                .body(Body::from(
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": 103,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "flow_edit_image",
+                            "arguments": {
+                                "output_id": mcp_out_id,
+                                "prompt": "add warm campfire glow",
+                                "model": "nano-banana-3",
+                                "request_id": "mcp-img-edit-1"
+                            }
+                        }
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let mcp_edit_json: Value = serde_json::from_slice(
+        &mcp_edit_res.into_body().collect().await.unwrap().to_bytes(),
+    )
+    .unwrap();
+    assert_ne!(mcp_edit_json["result"]["isError"], true, "flow_edit_image failed: {mcp_edit_json}");
+    assert_eq!(mcp_edit_json["result"]["structuredContent"]["spec"]["mode"], "image_edit");
+
+    let mcp_layer_res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/mcp")
+                .header(header::HOST, "127.0.0.1:47831")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {}", key_res.key))
+                .body(Body::from(
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": 104,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "flow_layer_edit",
+                            "arguments": {
+                                "output_id": mcp_out_id,
+                                "segmentEdit": {
+                                    "action": "remove_background",
+                                    "targetLabel": "Cabin"
+                                },
+                                "resolution": "2k",
+                                "thinkingLevel": "high",
+                                "request_id": "mcp-layer-1"
+                            }
+                        }
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let mcp_layer_json: Value = serde_json::from_slice(
+        &mcp_layer_res.into_body().collect().await.unwrap().to_bytes(),
+    )
+    .unwrap();
+    assert_ne!(mcp_layer_json["result"]["isError"], true, "flow_layer_edit failed: {mcp_layer_json}");
+    assert_eq!(mcp_layer_json["result"]["structuredContent"]["spec"]["mode"], "image_segment");
+
+    let mcp_up_res = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/mcp")
+                .header(header::HOST, "127.0.0.1:47831")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::AUTHORIZATION, format!("Bearer {}", key_res.key))
+                .body(Body::from(
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": 105,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "flow_upscale",
+                            "arguments": {
+                                "output_id": mcp_out_id,
+                                "target": "4k",
+                                "request_id": "mcp-up-4k-1"
+                            }
+                        }
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let mcp_up_json: Value = serde_json::from_slice(
+        &mcp_up_res.into_body().collect().await.unwrap().to_bytes(),
+    )
+    .unwrap();
+    assert_ne!(mcp_up_json["result"]["isError"], true, "flow_upscale failed: {mcp_up_json}");
+    assert_eq!(mcp_up_json["result"]["structuredContent"]["spec"]["mode"], "image_upscale");
+    assert_eq!(mcp_up_json["result"]["structuredContent"]["spec"]["imageUpscaleTo"], "4k");
 
     // Verify owner_committed_today includes Done jobs so daily caps hold after completion (P1-2)
     let owner = format!("key:{}", key_res.view.id);
@@ -192,6 +747,10 @@ async fn service_profile_queue_and_live_api_mcp() {
         source: None,
         upscale_to: None,
         edit_video: None,
+        thinking_level: None,
+        image_upscale_to: None,
+        transparent_bg: None,
+        segment_edit: None,
     })
     .unwrap();
     svc.queue

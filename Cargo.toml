@@ -1,8 +1,15 @@
 [package]
 name = "nsh-app-flowdock"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 publish = false
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
 
 [workspace]
 members = [

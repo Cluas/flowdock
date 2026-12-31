@@ -1,7 +1,7 @@
 use crate::links::{decorate_links, LinkSigner};
 use crate::ops::{
     ApiOps, Caller, CharacterCreateInput, CharacterUpdateInput, FollowUpAction, JobCreateInput,
-    OutputFileInfo,
+    LayerEditInput, OutputFileInfo,
 };
 use crate::problem::ApiProblem;
 use axum::body::Body;
@@ -10,8 +10,8 @@ use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
 use flowdock_domain::{
-    ApiScope, API_JSON_MAX_BYTES, API_WAIT_DEFAULT_SEC, API_WAIT_MAX_SEC, EDIT_VIDEO_MAX_BYTES,
-    IDEMPOTENCY_RE, IMAGE_UPLOAD_MAX_BYTES,
+    ApiScope, ImageUpscaleTarget, API_JSON_MAX_BYTES, API_WAIT_DEFAULT_SEC, API_WAIT_MAX_SEC,
+    EDIT_VIDEO_MAX_BYTES, IDEMPOTENCY_RE, IMAGE_UPLOAD_MAX_BYTES,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use std::io::SeekFrom;
 use std::path::PathBuf;
 use std::sync::Arc;
-use tokio::io::AsyncSeekExt;
+use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 use uuid::Uuid;
 
 #[derive(Clone)]
@@ -426,16 +426,148 @@ pub async fn upscale_output(
     axum::Extension(ctx): axum::Extension<RequestCtx>,
     AxumPath(id): AxumPath<String>,
     headers: HeaderMap,
+    body: Bytes,
 ) -> Result<Response, ApiProblem> {
     ctx.caller.require_scope(ApiScope::Generate)?;
     let idem = require_idempotency_key(&headers)?;
-    let res = state.ops.upscale(&ctx.caller, &id, &idem).await?;
+    let target: Option<ImageUpscaleTarget> = if body.is_empty() {
+        None
+    } else {
+        #[derive(Deserialize)]
+        struct BodyTarget {
+            target: Option<ImageUpscaleTarget>,
+        }
+        parse_json_body::<BodyTarget>(&headers, &body)?.target
+    };
+    let res = state
+        .ops
+        .upscale_with_target(&ctx.caller, &id, target, &idem)
+        .await?;
     let status = if res.created { StatusCode::CREATED } else { StatusCode::OK };
     let mut hdrs = Vec::new();
     if !res.created {
         hdrs.push(("idempotent-replayed", "true".into()));
     }
     Ok(send_decorated(&state, &ctx, status, res.value, hdrs))
+}
+
+pub async fn get_output_segments(
+    State(state): State<RestState>,
+    axum::Extension(ctx): axum::Extension<RequestCtx>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Response, ApiProblem> {
+    ctx.caller.require_scope(ApiScope::Read)?;
+    let val = state.ops.detect_objects(&ctx.caller, &id).await?;
+    Ok(send_decorated(&state, &ctx, StatusCode::OK, val, vec![]))
+}
+
+pub async fn post_output_layer(
+    State(state): State<RestState>,
+    axum::Extension(ctx): axum::Extension<RequestCtx>,
+    AxumPath(id): AxumPath<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, ApiProblem> {
+    ctx.caller.require_scope(ApiScope::Generate)?;
+    let idem = require_idempotency_key(&headers)?;
+    let mut val: Value = parse_json_body(&headers, &body)?;
+    if let Some(obj) = val.as_object_mut() {
+        obj.insert("outputId".into(), Value::String(id));
+    }
+    let input: LayerEditInput = serde_json::from_value(val).map_err(|e| {
+        ApiProblem::bad_request("bad_request", "Invalid layer edit body", format!("{e}"))
+    })?;
+    let res = state.ops.layer_edit(&ctx.caller, input, &idem).await?;
+    let status = if res.created { StatusCode::CREATED } else { StatusCode::OK };
+    Ok(send_decorated(&state, &ctx, status, res.value, vec![]))
+}
+
+/// Server-Sent Events stream for real-time job progress, completions, and `needs_human` holds.
+pub async fn get_events(
+    State(state): State<RestState>,
+    axum::Extension(ctx): axum::Extension<RequestCtx>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Result<Response, ApiProblem> {
+    ctx.caller.require_scope(ApiScope::Read)?;
+    let cursor = q
+        .get("cursor")
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(0);
+    let once = q
+        .get("once")
+        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+
+    let backlog = state.ops.poll_events(&ctx.caller, cursor, 0).await?;
+    let (mut writer, reader) = tokio::io::duplex(32 * 1024);
+    let rx = state.ops.subscribe_events();
+    let owner = ctx.caller.owner.clone();
+
+    tokio::spawn(async move {
+        let mut last_seq = cursor;
+        if let Some(arr) = backlog.get("events").and_then(|v| v.as_array()) {
+            for ev in arr {
+                let seq = ev.get("seq").and_then(|v| v.as_u64()).unwrap_or(last_seq);
+                let kind = ev.get("kind").and_then(|v| v.as_str()).unwrap_or("event");
+                let frame = format!(
+                    "id: {seq}\nevent: {kind}\ndata: {}\n\n",
+                    serde_json::to_string(ev).unwrap_or_else(|_| "{}".into())
+                );
+                if writer.write_all(frame.as_bytes()).await.is_err() || writer.flush().await.is_err() {
+                    return;
+                }
+                last_seq = last_seq.max(seq);
+            }
+        }
+        if once {
+            return;
+        }
+        let Some(mut bcast) = rx else {
+            return;
+        };
+        let mut keepalive = tokio::time::interval(std::time::Duration::from_secs(15));
+        keepalive.tick().await;
+        loop {
+            tokio::select! {
+                _ = keepalive.tick() => {
+                    if writer.write_all(b": keepalive\n\n").await.is_err() || writer.flush().await.is_err() {
+                        break;
+                    }
+                }
+                recv = bcast.recv() => {
+                    match recv {
+                        Ok(ev) => {
+                            if ev.seq <= last_seq {
+                                continue;
+                            }
+                            if ev.owner.is_some() && ev.owner.as_deref() != Some(owner.as_str()) {
+                                continue;
+                            }
+                            last_seq = ev.seq;
+                            let frame = format!(
+                                "id: {}\nevent: {}\ndata: {}\n\n",
+                                ev.seq,
+                                ev.kind,
+                                serde_json::to_string(&ev).unwrap_or_else(|_| "{}".into())
+                            );
+                            if writer.write_all(frame.as_bytes()).await.is_err() || writer.flush().await.is_err() {
+                                break;
+                            }
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+            }
+        }
+    });
+
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "text/event-stream")
+        .header(header::CACHE_CONTROL, "no-cache")
+        .header("x-accel-buffering", "no")
+        .body(Body::from_stream(tokio_util::io::ReaderStream::new(reader)))
+        .map_err(|e| ApiProblem::internal(format!("SSE build failed: {e}")))
 }
 
 pub async fn get_output_content(

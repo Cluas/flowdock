@@ -1,19 +1,29 @@
 import { computed, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import type { FlowDockBridge } from "../bridge";
+import { t } from "../i18n";
 import { Icon } from "./icons";
 import { Pill, type ScreenId } from "./primitives";
 import { SMOOTH_TRANSITION, STUDIO, TABULAR_NUMS } from "./theme";
 
-const SCREEN_TITLES: Record<ScreenId, string> = {
-  studio: "Studio",
-  queue: "Queue",
-  library: "Library",
-  profiles: "Profiles",
-  browsers: "Browsers",
-  characters: "Characters",
-  settings: "Settings",
-};
+function screenTitle(screen: ScreenId): string {
+  switch (screen) {
+    case "studio":
+      return t("nav.studio");
+    case "queue":
+      return t("nav.queue");
+    case "library":
+      return t("nav.library");
+    case "profiles":
+      return t("nav.profilesFull");
+    case "browsers":
+      return t("nav.browsers");
+    case "characters":
+      return t("nav.characters");
+    case "settings":
+      return t("nav.settings");
+  }
+}
 
 export function TopBar(props: {
   bridge: FlowDockBridge;
@@ -95,11 +105,11 @@ export function TopBar(props: {
             color: STUDIO.textPrimary,
           }}
         >
-          {SCREEN_TITLES[props.screen()]}
+          {screenTitle(props.screen())}
         </Text>
         <If when={!summary().cefFound && !summary().chromeFound}>
           <Pill
-            label="Browser Missing"
+            label={t("engine.unavailable")}
             tone="warn"
             dot
             onPress={() => props.onNavigate("settings")}
@@ -107,7 +117,7 @@ export function TopBar(props: {
         </If>
         <If when={summary().paused}>
           <Pill
-            label="Queue Paused"
+            label={t("topbar.queuePaused")}
             tone="warn"
             dot
             onPress={() => props.onNavigate("queue")}
@@ -115,7 +125,7 @@ export function TopBar(props: {
         </If>
         <If when={summary().holdsCount > 0}>
           <Pill
-            label={`${summary().holdsCount} Hold`}
+            label={t("topbar.holds", { n: summary().holdsCount })}
             tone="danger"
             dot
             onPress={() => props.onNavigate("queue")}
@@ -123,7 +133,7 @@ export function TopBar(props: {
         </If>
         <If when={summary().needsHumanCount > 0}>
           <Pill
-            label={`${summary().needsHumanCount} Needs Human`}
+            label={t("topbar.verifySession", { n: summary().needsHumanCount })}
             tone="warn"
             dot
             pulse
@@ -132,7 +142,7 @@ export function TopBar(props: {
         </If>
         <If when={summary().takeoverCount > 0}>
           <Pill
-            label={`${summary().takeoverCount} Human Control`}
+            label={t("topbar.manualControl", { n: summary().takeoverCount })}
             tone="accent"
             dot
             onPress={() => props.onNavigate("browsers")}
@@ -169,7 +179,7 @@ export function TopBar(props: {
         <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
           <Icon name="search" size={13} color={STUDIO.textTertiary} />
           <Text style={{ fontSize: 12, color: STUDIO.textTertiary }}>
-            Search or jump…
+            {t("topbar.searchPlaceholder")}
           </Text>
         </View>
         <View
@@ -205,7 +215,7 @@ export function TopBar(props: {
         }}
       >
         <Button
-          onPress={() => props.onNavigate("browsers")}
+          onPress={() => props.onNavigate("profiles")}
           style={{
             flexDirection: "row",
             alignItems: "center",
@@ -240,7 +250,14 @@ export function TopBar(props: {
               ...TABULAR_NUMS,
             }}
           >
-            {summary().runningProfiles}/{summary().totalProfiles} Live
+            {summary().runningProfiles > 0
+              ? t("topbar.activeAccounts", {
+                  running: summary().runningProfiles,
+                  total: summary().totalProfiles,
+                })
+              : summary().totalProfiles === 1
+                ? t("topbar.accountSingular", { n: 1 })
+                : t("topbar.accountPlural", { n: summary().totalProfiles })}
           </Text>
         </Button>
 
@@ -284,8 +301,11 @@ export function TopBar(props: {
             }}
           >
             {summary().queuedJobs > 0
-              ? `${summary().runningJobs} Run · ${summary().queuedJobs} Wait`
-              : `${summary().runningJobs} Run`}
+              ? t("topbar.runWait", {
+                  run: summary().runningJobs,
+                  wait: summary().queuedJobs,
+                })
+              : t("topbar.runOnly", { run: summary().runningJobs })}
           </Text>
         </Button>
 

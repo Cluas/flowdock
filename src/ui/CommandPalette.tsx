@@ -1,6 +1,7 @@
 import { computed, Text, View } from "nsh";
 import { Command, Dialog, type CommandItem } from "nsh/base";
-import type { FlowDockBridge, Profile } from "../bridge";
+import type { FlowDockBridge, Locale, Profile } from "../bridge";
+import { LOCALE_OPTIONS, localeSignal, t } from "../i18n";
 import { Icon, type IconName } from "./icons";
 import type { ScreenId } from "./primitives";
 import { STUDIO, TABULAR_NUMS } from "./theme";
@@ -28,41 +29,50 @@ export function CommandPalette(props: {
   const items = computed<CommandItem[]>(() => {
     const snap = props.bridge.snapshot();
     const list: CommandItem[] = [
-      { id: "nav:studio", label: "Go to Studio", group: "Navigation", shortcut: "mod+1", keywords: ["compose", "prompt", "generate", "image", "video"] },
-      { id: "nav:queue", label: "Go to Queue", group: "Navigation", shortcut: "mod+2", keywords: ["jobs", "running", "tasks"] },
-      { id: "nav:library", label: "Go to Library", group: "Navigation", shortcut: "mod+3", keywords: ["outputs", "gallery", "media", "videos", "images"] },
-      { id: "nav:profiles", label: "Go to Profiles", group: "Navigation", shortcut: "mod+4", keywords: ["accounts", "workers", "proxy", "google"] },
-      { id: "nav:browsers", label: "Go to Browsers", group: "Navigation", shortcut: "mod+5", keywords: ["live", "viewer", "cef", "chrome", "takeover"] },
-      { id: "nav:characters", label: "Go to Characters", group: "Navigation", shortcut: "mod+6", keywords: ["cast", "voice", "portrait"] },
-      { id: "nav:settings", label: "Go to Settings", group: "Navigation", shortcut: "mod+7", keywords: ["preferences", "api", "mcp", "tunnel"] },
+      { id: "nav:studio", label: t("cmd.goStudio"), group: t("cmd.groupNav"), shortcut: "mod+1", keywords: ["compose", "prompt", "generate", "image", "video", "studio", "创作台", "スタジオ"] },
+      { id: "nav:queue", label: t("cmd.goQueue"), group: t("cmd.groupNav"), shortcut: "mod+2", keywords: ["jobs", "running", "tasks", "queue", "队列", "佇列", "キュー"] },
+      { id: "nav:library", label: t("cmd.goLibrary"), group: t("cmd.groupNav"), shortcut: "mod+3", keywords: ["outputs", "gallery", "media", "library", "作品库", "作品庫", "ライブラリ"] },
+      { id: "nav:profiles", label: t("cmd.goProfiles"), group: t("cmd.groupNav"), shortcut: "mod+4", keywords: ["accounts", "quota", "credits", "proxy", "账号", "帳號", "アカウント"] },
+      { id: "nav:characters", label: t("cmd.goCharacters"), group: t("cmd.groupNav"), shortcut: "mod+5", keywords: ["cast", "voice", "portrait", "角色", "キャラクター"] },
+      { id: "nav:settings", label: t("cmd.goSettings"), group: t("cmd.groupNav"), shortcut: "mod+6", keywords: ["preferences", "api", "mcp", "tunnel", "设置", "設定"] },
+      { id: "nav:browsers", label: t("cmd.openDiagnostics"), group: t("cmd.groupDiag"), shortcut: "mod+7", keywords: ["engine", "session", "rescue", "verify", "诊断", "診斷", "診断"] },
       {
         id: "action:refresh",
-        label: "Refresh Workspace Snapshot",
-        group: "Actions",
+        label: t("cmd.refresh"),
+        group: t("cmd.groupActions"),
         shortcut: "mod+r",
-        keywords: ["sync", "reload"],
+        keywords: ["sync", "reload", "refresh"],
       },
       {
         id: "action:toggle-queue",
-        label: snap.queue.paused ? "Resume Generation Queue" : "Pause Generation Queue",
-        group: "Actions",
+        label: snap.queue.paused ? t("menu.resumeQueue") : t("menu.pauseQueue"),
+        group: t("cmd.groupActions"),
         keywords: ["pause", "resume", "queue", "stop"],
       },
       {
         id: "action:open-library",
-        label: "Open Library Folder in Finder",
-        group: "Actions",
+        label: t("cmd.openLibrary"),
+        group: t("cmd.groupActions"),
         keywords: ["finder", "files", "movies", "exports"],
       },
     ];
+
+    for (const opt of LOCALE_OPTIONS) {
+      list.push({
+        id: `lang:${opt.value}`,
+        label: t("cmd.switchLang", { label: opt.label }),
+        group: t("cmd.groupLang"),
+        keywords: ["language", "i18n", "语言", "語言", "言語", opt.value, opt.label],
+      });
+    }
 
     for (const p of snap.profiles) {
       if (p.chrome.state === "running") {
         list.push({
           id: `browser:${p.id}`,
-          label: `Open Live Viewer — ${p.name}`,
-          group: "Running Profiles",
-          keywords: ["browser", "live", p.name],
+          label: t("cmd.inspectSession", { name: p.name }),
+          group: t("cmd.groupSessions"),
+          keywords: ["engine", "session", "live", p.name],
         });
       }
     }
@@ -71,6 +81,13 @@ export function CommandPalette(props: {
 
   const handleSelect = (id: string) => {
     props.onClose();
+    if (id.startsWith("lang:")) {
+      const next = id.slice(5) as Locale;
+      localeSignal.set(next);
+      const cur = props.bridge.snapshot().settings;
+      void props.bridge.updateSettings({ ...cur, language: next });
+      return;
+    }
     if (id.startsWith("nav:")) {
       props.onNavigate(id.slice(4) as ScreenId);
       return;
@@ -134,7 +151,7 @@ export function CommandPalette(props: {
           testID="command-palette"
           items={items()}
           autoFocus
-          placeholder="Jump to screen, open live viewer, or run an action…"
+          placeholder={t("cmd.placeholder")}
           onSelect={(e) => handleSelect(e.id)}
           searchBarStyle={{
             flexDirection: "row",
@@ -249,7 +266,7 @@ export function CommandPalette(props: {
           empty={
             <View style={{ paddingVertical: 28, alignItems: "center" }}>
               <Text style={{ fontSize: 13, color: STUDIO.textTertiary }}>
-                No matching commands
+                {t("cmd.empty")}
               </Text>
             </View>
           }
