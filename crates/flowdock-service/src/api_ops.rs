@@ -171,6 +171,7 @@ impl ApiOps for StudioService {
             name: input.name,
             personality: input.personality,
             portrait_token: portrait,
+            portrait_path: None,
             body_token: input.body,
             voice: input.voice,
             content_hash: hash,

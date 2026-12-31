@@ -1052,7 +1052,28 @@ impl ChromeSession {
         let Some(cdp) = self.cdp.as_ref() else {
             return Ok(Vec::new());
         };
-        let r = cdp.send("Storage.getCookies", json!({}), None, None).await?;
+        // Chrome 159 rejects browser-level `Storage.getCookies` with
+        // "Browser context management is not supported." when a page session is available.
+        let tab_id = {
+            let guard = self.inner.lock().expect("session inner poisoned");
+            guard.active_id.clone().or_else(|| guard.order.first().cloned())
+        };
+        let r = if let Some(tid) = tab_id {
+            match self.attach(&tid).await {
+                Ok(sid) => {
+                    match cdp
+                        .send("Storage.getCookies", json!({}), Some(&sid), None)
+                        .await
+                    {
+                        Ok(res) => res,
+                        Err(_) => cdp.send("Storage.getCookies", json!({}), None, None).await?,
+                    }
+                }
+                Err(_) => cdp.send("Storage.getCookies", json!({}), None, None).await?,
+            }
+        } else {
+            cdp.send("Storage.getCookies", json!({}), None, None).await?
+        };
         let list = r
             .get("cookies")
             .and_then(Value::as_array)
@@ -1259,11 +1280,27 @@ impl ChromeSession {
     pub async fn focus(&self) -> Result<(), FlowDockError> {
         if let Some((target_id, window_id, bounds)) = self.window_of().await? {
             if let Some(cdp) = self.cdp.as_ref() {
-                if bounds.get("windowState").and_then(Value::as_str) == Some("minimized") {
+                let state = bounds.get("windowState").and_then(Value::as_str);
+                let left = bounds.get("left").and_then(Value::as_i64).unwrap_or(0);
+                let top = bounds.get("top").and_then(Value::as_i64).unwrap_or(0);
+                if state == Some("minimized") {
                     let _ = cdp
                         .send(
                             "Browser.setWindowBounds",
                             json!({ "windowId": window_id, "bounds": { "windowState": "normal" } }),
+                            None,
+                            None,
+                        )
+                        .await;
+                }
+                if left < -10_000 || top < -10_000 {
+                    let _ = cdp
+                        .send(
+                            "Browser.setWindowBounds",
+                            json!({
+                                "windowId": window_id,
+                                "bounds": { "left": 80, "top": 80, "width": 1280, "height": 840 }
+                            }),
                             None,
                             None,
                         )
@@ -1281,6 +1318,22 @@ impl ChromeSession {
         }
         if let Some(pid) = self.pid {
             let _ = crate::plain::focus_pid_macos(pid).await;
+        }
+        Ok(())
+    }
+
+    pub async fn park(&self) -> Result<(), FlowDockError> {
+        if let Some((_, window_id, _)) = self.window_of().await?
+            && let Some(cdp) = self.cdp.as_ref()
+        {
+            let _ = cdp
+                .send(
+                    "Browser.setWindowBounds",
+                    json!({ "windowId": window_id, "bounds": { "windowState": "minimized" } }),
+                    None,
+                    None,
+                )
+                .await;
         }
         Ok(())
     }
@@ -1861,6 +1914,7 @@ mod tests {
             lang: Some("en-US".into()),
             window_position: Some((40, 40)),
             control: true,
+            headless: false,
             window_name: Some("FlowDock Smoke".into()),
         })
         .unwrap();

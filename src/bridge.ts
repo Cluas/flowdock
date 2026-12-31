@@ -7,6 +7,8 @@ import { FlowDockEngine } from "flowdock/native";
 
 export type ChromeState = "stopped" | "starting" | "running" | "stopping" | "error";
 export type ChromeMode = "control" | "plain";
+export type BrowserEngine = "auto" | "cef" | "chrome";
+export type ControlMode = "agent_managed" | "human_takeover" | "needs_human";
 export type SessionState = "signed_in" | "signed_out" | "unknown";
 export type ProxyScheme = "http" | "https" | "socks5";
 export type FollowMode = "proxy" | "system" | "fixed";
@@ -67,6 +69,9 @@ export interface ChromeView {
   tabs: TabInfo[];
   parked: boolean;
   resting: boolean;
+  engine?: BrowserEngine | null;
+  controlMode?: ControlMode;
+  takeoverReason?: string | null;
 }
 
 export interface ProxyCheck {
@@ -280,6 +285,7 @@ export interface Character {
   name: string;
   personality: string;
   portraitToken: string;
+  portraitPath?: string | null;
   bodyToken: string | null;
   voice: VoiceChoice;
   contentHash: string;
@@ -394,6 +400,7 @@ export interface Settings {
   remoteMode: RemoteMode;
   remoteHostname: string | null;
   remotePort: number;
+  browserEngine?: BrowserEngine;
 }
 
 export interface ChromeEnvInfo {
@@ -406,6 +413,7 @@ export interface Environment {
   version: string;
   platform: string;
   chrome: ChromeEnvInfo;
+  cef?: ChromeEnvInfo;
   vaultAvailable: boolean;
   dataDir: string;
   libraryDir: string;
@@ -815,6 +823,18 @@ export class FlowDockBridge {
     return this.invoke<{ ok: boolean }>("parkChrome", { id }, `park:${id}`);
   }
 
+  takeOverBrowser(id: string, reason?: string): Promise<{ ok: boolean }> {
+    return this.invoke<{ ok: boolean }>(
+      "takeOverBrowser",
+      reason ? { id, reason } : { id },
+      `takeover:${id}`,
+    );
+  }
+
+  handBackBrowser(id: string): Promise<{ ok: boolean }> {
+    return this.invoke<{ ok: boolean }>("handBackBrowser", { id }, `handback:${id}`);
+  }
+
   openUrl(id: string, url: string, newTab = false): Promise<{ ok: boolean }> {
     return this.invoke<{ ok: boolean }>("openUrl", { id, url, newTab }, `nav:${id}`);
   }
@@ -902,6 +922,27 @@ export class FlowDockBridge {
 
   stageFile(path: string): Promise<AssetRecord> {
     return this.invoke<AssetRecord>("stageFile", { path }, "stage:file");
+  }
+
+  async stagePickedFile(file: File): Promise<AssetRecord> {
+    const buf = new Uint8Array(await file.arrayBuffer());
+    const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let b64 = "";
+    for (let i = 0; i < buf.length; i += 3) {
+      const a = buf[i];
+      const b = i + 1 < buf.length ? buf[i + 1] : 0;
+      const c = i + 2 < buf.length ? buf[i + 2] : 0;
+      const trip = (a << 16) | (b << 8) | c;
+      b64 += chars[(trip >> 18) & 63];
+      b64 += chars[(trip >> 12) & 63];
+      b64 += i + 1 < buf.length ? chars[(trip >> 6) & 63] : "=";
+      b64 += i + 2 < buf.length ? chars[trip & 63] : "=";
+    }
+    return this.invoke<AssetRecord>(
+      "stageBytes",
+      { name: file.name || "image.png", dataBase64: b64 },
+      "stage:file",
+    );
   }
 
   // ---- Characters ----

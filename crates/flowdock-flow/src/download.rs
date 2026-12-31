@@ -14,6 +14,7 @@ use tokio_rustls::TlsConnector;
 pub enum DownloadVia {
     H1,
     H2,
+    Curl,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,6 +64,7 @@ pub fn is_allowed_media_url(raw: &str) -> bool {
     h == "flow-content.google"
         || h.ends_with(".googleusercontent.com")
         || h == "storage.googleapis.com"
+        || (h == "flow.google.com" && u.path().starts_with("/asb/"))
 }
 
 fn tls_config(alpn: &[&[u8]]) -> Arc<rustls::ClientConfig> {
@@ -184,18 +186,37 @@ async fn read_h1_response<S: AsyncRead + AsyncWrite + Unpin>(
 
     let mut raw_body = Vec::new();
     let mut chunk = vec![0u8; 64 * 1024];
-    loop {
-        let n = tokio::time::timeout(timeout, stream.read(&mut chunk))
-            .await
-            .map_err(|_| FlowDockError::flow("Download body read timed out"))?
-            .map_err(|e| FlowDockError::flow(format!("Download body read failed: {e}")))?;
-        if n == 0 {
-            break;
+    if is_chunked || declared_len != Some(0) {
+        loop {
+            if !is_chunked && declared_len.is_some_and(|len| raw_body.len() as u64 >= len) {
+                break;
+            }
+            let read_res = tokio::time::timeout(timeout, stream.read(&mut chunk))
+                .await
+                .map_err(|_| FlowDockError::flow("Download body read timed out"))?;
+            match read_res {
+                Ok(0) => break,
+                Ok(n) => {
+                    if (raw_body.len() + n) as u64 > max_bytes {
+                        return Err(FlowDockError::flow(
+                            "Media download exceeded max byte limit",
+                        ));
+                    }
+                    raw_body.extend_from_slice(&chunk[..n]);
+                }
+                Err(e) => {
+                    if !is_chunked && declared_len.is_some_and(|len| raw_body.len() as u64 >= len) {
+                        break;
+                    }
+                    return Err(FlowDockError::flow(format!(
+                        "Download body read failed: {e}"
+                    )));
+                }
+            }
         }
-        if (raw_body.len() + n) as u64 > max_bytes {
-            return Err(FlowDockError::flow("Media download exceeded max byte limit"));
-        }
-        raw_body.extend_from_slice(&chunk[..n]);
+    }
+    if !is_chunked && let Some(len) = declared_len {
+        raw_body.truncate(len as usize);
     }
 
     let body = if is_chunked {
@@ -296,12 +317,13 @@ async fn fetch_h2(url: &url::Url, opts: DownloadOptions) -> Result<RawHttpRespon
         .body(())
         .map_err(|e| FlowDockError::internal(format!("Failed to build H2 request: {e}")))?;
 
-    let res = tokio::time::timeout(timeout, async {
+    let res = async {
         let (resp_fut, _) = send_req
             .send_request(req, true)
             .map_err(|e| FlowDockError::flow(format!("H2 send failed: {e}")))?;
-        let resp = resp_fut
+        let resp = tokio::time::timeout(timeout, resp_fut)
             .await
+            .map_err(|_| FlowDockError::flow("H2 response headers timed out"))?
             .map_err(|e| FlowDockError::flow(format!("H2 response failed: {e}")))?;
         let status = resp.status().as_u16();
         let location = resp
@@ -329,7 +351,10 @@ async fn fetch_h2(url: &url::Url, opts: DownloadOptions) -> Result<RawHttpRespon
 
         let mut body_stream = resp.into_body();
         let mut body = Vec::new();
-        while let Some(chunk) = body_stream.data().await {
+        while let Some(chunk) = tokio::time::timeout(timeout, body_stream.data())
+            .await
+            .map_err(|_| FlowDockError::flow("H2 body read timed out"))?
+        {
             let bytes = chunk.map_err(|e| FlowDockError::flow(format!("H2 stream error: {e}")))?;
             if (body.len() + bytes.len()) as u64 > opts.max_bytes {
                 return Err(FlowDockError::flow("Media download exceeded max byte limit"));
@@ -344,12 +369,98 @@ async fn fetch_h2(url: &url::Url, opts: DownloadOptions) -> Result<RawHttpRespon
             declared_len,
             body,
         })
-    })
-    .await
-    .map_err(|_| FlowDockError::flow("H2 media download timed out"))?;
+    }
+    .await;
 
     conn_task.abort();
     res
+}
+
+async fn fetch_curl_hop(
+    url: &url::Url,
+    opts: DownloadOptions,
+) -> Result<RawHttpResponse, FlowDockError> {
+    let hdr_file = std::env::temp_dir().join(format!("flowdock-curl-hdr-{}.txt", uuid::Uuid::new_v4()));
+    let body_file = std::env::temp_dir().join(format!("flowdock-curl-body-{}.bin", uuid::Uuid::new_v4()));
+    let timeout_secs = (opts.timeout_ms.max(30_000) / 1000).max(30);
+    let mut cmd = tokio::process::Command::new("curl");
+    cmd.arg("--silent")
+        .arg("--show-error")
+        .arg("--proto")
+        .arg("=https")
+        .arg("--max-redirs")
+        .arg("0")
+        .arg("--connect-timeout")
+        .arg(timeout_secs.to_string())
+        .arg("--max-time")
+        .arg((timeout_secs * 6).to_string())
+        .arg("--max-filesize")
+        .arg(opts.max_bytes.to_string())
+        .arg("--user-agent")
+        .arg("FlowDock")
+        .arg("--dump-header")
+        .arg(&hdr_file)
+        .arg("--output")
+        .arg(&body_file);
+    if let Some(port) = opts.proxy_port {
+        cmd.arg("--proxy").arg(format!("http://127.0.0.1:{port}"));
+    }
+    cmd.arg(url.as_str());
+
+    let output = cmd.output().await.map_err(|e| {
+        let _ = std::fs::remove_file(&hdr_file);
+        let _ = std::fs::remove_file(&body_file);
+        FlowDockError::flow(format!("curl download launch failed: {e}"))
+    })?;
+
+    let head = std::fs::read_to_string(&hdr_file).unwrap_or_default();
+    let body = std::fs::read(&body_file).unwrap_or_default();
+    let _ = std::fs::remove_file(&hdr_file);
+    let _ = std::fs::remove_file(&body_file);
+
+    if !output.status.success() && head.is_empty() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(FlowDockError::flow(format!(
+            "curl media download failed: {stderr}"
+        )));
+    }
+
+    // Parse last HTTP response header block (after any proxy CONNECT 200 header).
+    let mut status = 0u16;
+    let mut location = None;
+    let mut declared_len = None;
+    for block in head.split("\r\n\r\n").filter(|b| b.starts_with("HTTP/")) {
+        status = block
+            .lines()
+            .next()
+            .and_then(|l| l.split_whitespace().nth(1))
+            .and_then(|c| c.parse::<u16>().ok())
+            .unwrap_or(0);
+        location = None;
+        declared_len = None;
+        for line in block.lines().skip(1) {
+            if let Some((k, v)) = line.split_once(':') {
+                let key = k.trim().to_ascii_lowercase();
+                let val = v.trim();
+                match key.as_str() {
+                    "location" => location = Some(val.to_string()),
+                    "content-length" => declared_len = val.parse::<u64>().ok(),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    if (body.len() as u64) > opts.max_bytes {
+        return Err(FlowDockError::flow("Media download exceeded max byte limit"));
+    }
+
+    Ok(RawHttpResponse {
+        status,
+        location,
+        declared_len,
+        body: if status == 200 { body } else { Vec::new() },
+    })
 }
 
 async fn fetch_following_redirects(
@@ -362,6 +473,7 @@ async fn fetch_following_redirects(
         let resp = match via {
             DownloadVia::H1 => fetch_h1(&current, opts).await?,
             DownloadVia::H2 => fetch_h2(&current, opts).await?,
+            DownloadVia::Curl => fetch_curl_hop(&current, opts).await?,
         };
         if (300..400).contains(&resp.status) {
             if let Some(loc) = resp.location {
@@ -369,9 +481,10 @@ async fn fetch_following_redirects(
                     .join(&loc)
                     .map_err(|e| FlowDockError::flow(format!("Invalid redirect URL: {e}")))?;
                 if !is_allowed_media_url(next.as_str()) {
-                    return Err(FlowDockError::forbidden(
-                        "Media redirect points to a non-Google host — refused",
-                    ));
+                    return Err(FlowDockError::forbidden(format!(
+                        "Media redirect points to a non-Google host ({}) — refused",
+                        next.host_str().unwrap_or("unknown")
+                    )));
                 }
                 current = next;
                 continue;
@@ -397,14 +510,52 @@ pub async fn download_signed(
     let parsed = url::Url::parse(raw_url)
         .map_err(|e| FlowDockError::validation(format!("Invalid media URL: {e}")))?;
 
-    let mut via = DownloadVia::H1;
-    let mut resp = fetch_following_redirects(&parsed, DownloadVia::H1, opts).await?;
-    if resp.status == 401 || resp.status == 403 {
-        if let Ok(h2_resp) = fetch_following_redirects(&parsed, DownloadVia::H2, opts).await {
-            via = DownloadVia::H2;
-            resp = h2_resp;
+    let mut last_err: Option<FlowDockError> = None;
+    let mut chosen: Option<(DownloadVia, RawHttpResponse)> = None;
+    for candidate in [DownloadVia::H2, DownloadVia::H1, DownloadVia::Curl] {
+        match fetch_following_redirects(&parsed, candidate, opts).await {
+            Ok(resp) if resp.status == 200 => {
+                let complete = resp
+                    .declared_len
+                    .is_none_or(|declared| resp.body.len() as u64 == declared);
+                if complete {
+                    chosen = Some((candidate, resp));
+                    break;
+                }
+                last_err = Some(FlowDockError::flow(format!(
+                    "Incomplete media download ({}/{} bytes)",
+                    resp.body.len(),
+                    resp.declared_len.unwrap_or(0)
+                )));
+            }
+            Ok(resp) if resp.status == 401 || resp.status == 403 => {
+                last_err = Some(FlowDockError::flow(format!(
+                    "Media download rejected with HTTP ({})",
+                    resp.status
+                )));
+                chosen = Some((candidate, resp));
+            }
+            Ok(resp) => {
+                chosen = Some((candidate, resp));
+                break;
+            }
+            Err(e) => {
+                if e.code == flowdock_domain::ErrorCode::Forbidden {
+                    return Err(e);
+                }
+                last_err = Some(e);
+            }
         }
     }
+
+    let (via, resp) = match chosen {
+        Some(pair) => pair,
+        None => {
+            return Err(last_err.unwrap_or_else(|| {
+                FlowDockError::flow("Media download failed across all transports")
+            }));
+        }
+    };
 
     if resp.status != 200 {
         return Err(FlowDockError::flow(format!(

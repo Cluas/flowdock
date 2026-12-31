@@ -27,6 +27,8 @@ pub struct ChromeLaunchSpec {
     pub window_position: Option<(i32, i32)>,
     /// `true` = control mode (`--remote-debugging-pipe`); `false` = plain mode (no debug switches).
     pub control: bool,
+    /// `true` = run with `--headless=new` (full Chrome, zero OS window / Dock icon, renders inside FlowDock Live Viewer).
+    pub headless: bool,
     /// Recognizable profile window title.
     pub window_name: Option<String>,
 }
@@ -41,6 +43,7 @@ impl Default for ChromeLaunchSpec {
             lang: None,
             window_position: None,
             control: true,
+            headless: false,
             window_name: None,
         }
     }
@@ -120,6 +123,9 @@ fn is_valid_lang(lang: &str) -> bool {
 
 pub fn check_forbidden_switches(args: &[String]) -> Result<(), FlowDockError> {
     for arg in args {
+        if arg == "--headless=new" {
+            continue;
+        }
         for forbidden in FORBIDDEN_SWITCHES {
             if arg == forbidden
                 || arg
@@ -144,6 +150,9 @@ pub fn build_chrome_args(spec: &ChromeLaunchSpec) -> Result<Vec<String>, FlowDoc
     let mut args = vec![format!("--user-data-dir={}", spec.user_data_dir.display())];
     if spec.control {
         args.push("--remote-debugging-pipe".to_string());
+        if spec.headless {
+            args.push("--headless=new".to_string());
+        }
     }
     args.push("--no-first-run".to_string());
     args.push("--no-default-browser-check".to_string());
@@ -199,6 +208,7 @@ mod tests {
             lang: Some("en-US".into()),
             window_position: Some((100, 50)),
             control: true,
+            headless: false,
             window_name: Some("Profile #1 --remote-debugging-port=9222".into()),
         };
         let args = build_chrome_args(&spec).unwrap();

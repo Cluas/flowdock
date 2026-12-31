@@ -1,6 +1,6 @@
 [package]
 name = "nsh-app-flowdock"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 publish = false
 
@@ -16,6 +16,8 @@ members = [
     "crates/flowdock-media",
     "crates/flowdock-service",
 ]
+# Built separately via scripts/build-cef-browser.sh (downloads prebuilt CEF framework binaries).
+exclude = ["crates/flowdock-cef"]
 
 [workspace.dependencies]
 flowdock-domain = { path = "crates/flowdock-domain" }

@@ -1,5 +1,6 @@
 pub mod args;
 pub mod cdp_pipe;
+pub mod cef_host;
 pub mod cookies;
 pub mod layout;
 pub mod locate;
@@ -10,6 +11,7 @@ pub mod tab;
 
 pub use args::*;
 pub use cdp_pipe::*;
+pub use cef_host::*;
 pub use cookies::*;
 pub use layout::*;
 pub use locate::*;

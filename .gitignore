@@ -1,5 +1,6 @@
 .nsh/
 .castor/
 target/
+**/target/
 dist/
 .DS_Store

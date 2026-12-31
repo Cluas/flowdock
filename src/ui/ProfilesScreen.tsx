@@ -8,20 +8,22 @@ import type {
   ProxyChange,
   ProxyCheck,
 } from "../bridge";
+import { Icon } from "./icons";
 import {
   ActionButton,
   AVATAR_COLORS,
   AvatarBadge,
   Card,
   ChipGroup,
+  EmptyState,
   Field,
   ModalDialog,
   Pill,
-  SectionHeader,
   TextInput,
   type ChipOption,
   type PillTone,
 } from "./primitives";
+import { MONO_TEXT, SMOOTH_TRANSITION, STUDIO, TABULAR_NUMS } from "./theme";
 
 type ProfileFilter = "all" | "running" | "signin" | "issues";
 
@@ -56,6 +58,33 @@ function chromeTone(state: Profile["chrome"]["state"]): PillTone {
   }
 }
 
+function chromeStatusText(p: Profile): string {
+  switch (p.chrome.state) {
+    case "running":
+      if (p.chrome.mode === "plain") return "Running · Sign-In";
+      return p.chrome.engine === "cef" ? "Running · Embedded" : "Running · Headless";
+    case "starting":
+      return "Starting…";
+    case "stopping":
+      return "Stopping…";
+    case "error":
+      return "Error";
+    default:
+      return "Stopped";
+  }
+}
+
+function proxySummaryText(p: Profile): string {
+  if (!p.proxy) return "Direct";
+  const chk = p.proxy.lastCheck;
+  if (!chk) return p.proxy.host;
+  if (!chk.ok) return `${p.proxy.host} · Proxy failed`;
+  const parts = [p.proxy.host];
+  if (chk.countryCode) parts.push(chk.countryCode);
+  if (chk.latencyMs != null) parts.push(`${chk.latencyMs}ms`);
+  return parts.join(" · ");
+}
+
 function sessionTone(state: Profile["session"]["state"]): PillTone {
   switch (state) {
     case "signed_in":
@@ -65,6 +94,11 @@ function sessionTone(state: Profile["session"]["state"]): PillTone {
     default:
       return "neutral";
   }
+}
+
+function formatCredits(credits: number | null): string {
+  if (credits == null) return "— cr";
+  return `${credits.toLocaleString()} cr`;
 }
 
 export function ProfilesScreen(props: {
@@ -107,13 +141,35 @@ export function ProfilesScreen(props: {
     };
   });
 
+  const bulkLineCount = computed(() => {
+    return bulkRaw()
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0 && !l.startsWith("#")).length;
+  });
+
   const filterOptions = computed<ChipOption<ProfileFilter>[]>(() => {
     const c = counts();
     return [
       { value: "all", label: "All", badge: String(c.all) },
-      { value: "running", label: "Running", badge: String(c.running) },
-      { value: "signin", label: "Needs Sign-in", badge: String(c.signin) },
-      { value: "issues", label: "Issues", badge: String(c.issues) },
+      {
+        value: "running",
+        label: "Live",
+        badge: String(c.running),
+        dotColor: c.running > 0 ? STUDIO.tones.success.dot : STUDIO.textTertiary,
+      },
+      {
+        value: "signin",
+        label: "Needs Sign-in",
+        badge: String(c.signin),
+        dotColor: c.signin > 0 ? STUDIO.tones.warn.dot : STUDIO.textTertiary,
+      },
+      {
+        value: "issues",
+        label: "Issues",
+        badge: String(c.issues),
+        dotColor: c.issues > 0 ? STUDIO.tones.danger.dot : STUDIO.textTertiary,
+      },
     ];
   });
 
@@ -265,29 +321,7 @@ export function ProfilesScreen(props: {
   return (
     <View testID="screen-profiles" style={{ flex: 1, minHeight: 0 }}>
       <Scroll style={{ flex: 1 }} contentStyle={{ padding: 20, gap: 16 }}>
-        <SectionHeader
-          title="Profiles"
-          subtitle={`${counts().all} profiles · ${counts().running} Chrome running · isolated profile + proxy per worker`}
-          actions={
-            <View style={{ flexDirection: "row", gap: 8 }}>
-              <ActionButton
-                testID="profiles-bulk-btn"
-                label="Bulk Add Proxies"
-                size="sm"
-                variant="secondary"
-                onPress={() => bulkOpen.set(true)}
-              />
-              <ActionButton
-                testID="profiles-add-btn"
-                label="Add Profile"
-                size="sm"
-                variant="primary"
-                onPress={openAddModal}
-              />
-            </View>
-          }
-        />
-
+        {/* Single Clean Top Toolbar Row */}
         <View
           style={{
             flexDirection: "row",
@@ -297,39 +331,86 @@ export function ProfilesScreen(props: {
             gap: 10,
           }}
         >
-          <ChipGroup options={filterOptions()} value={filter()} onChange={(v) => filter.set(v)} />
-          <View style={{ width: 250 }}>
-            <TextInput
-              testID="profiles-search-input"
-              value={query()}
-              onChange={(v) => query.set(v)}
-              placeholder="Search profiles or hosts..."
+          <ChipGroup
+            variant="segmented"
+            options={filterOptions()}
+            value={filter()}
+            onChange={(v) => filter.set(v)}
+          />
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+            <View style={{ width: 210 }}>
+              <TextInput
+                testID="profiles-search-input"
+                value={query()}
+                onChange={(v) => query.set(v)}
+                placeholder="Search profiles or hosts…"
+                fontSize={12.5}
+                minHeight={32}
+                style={{ paddingVertical: 6 }}
+              />
+            </View>
+            <ActionButton
+              testID="profiles-bulk-btn"
+              label="Bulk Add"
+              icon="layers"
+              size="sm"
+              variant="secondary"
+              onPress={() => bulkOpen.set(true)}
+            />
+            <ActionButton
+              testID="profiles-add-btn"
+              label="Add Profile"
+              icon="plus"
+              size="sm"
+              variant="primary"
+              onPress={openAddModal}
             />
           </View>
         </View>
 
+        {/* Profiles Grid */}
         <If
           when={visibleProfiles().length > 0}
           else={
-            <Card style={{ alignItems: "center", paddingVertical: 40, gap: 10 }}>
-              <Text class="text-foreground" style={{ fontSize: 15, fontWeight: "600" }}>
-                {counts().all === 0 ? "No profiles yet" : "No matching profiles"}
-              </Text>
-              <Text class="text-muted-foreground" style={{ fontSize: 13 }}>
-                Create a profile to run an isolated Chrome instance with its own proxy and Google Flow session.
-              </Text>
-              <If when={counts().all === 0}>
-                <ActionButton
-                  label="Create First Profile"
-                  variant="primary"
-                  size="sm"
-                  onPress={openAddModal}
-                />
-              </If>
-            </Card>
+            <EmptyState
+              icon="profiles"
+              title={counts().all === 0 ? "No profiles yet" : "No matching profiles"}
+              description={
+                counts().all === 0
+                  ? "Create a profile to run an isolated browser instance with its own proxy route and Google Flow session."
+                  : "Try clearing your search or switching the active filter."
+              }
+              action={
+                counts().all === 0 ? (
+                  <ActionButton
+                    label="Create First Profile"
+                    icon="plus"
+                    variant="primary"
+                    size="sm"
+                    onPress={openAddModal}
+                  />
+                ) : (
+                  <ActionButton
+                    label="Reset Filters"
+                    size="sm"
+                    variant="secondary"
+                    onPress={() => {
+                      filter.set("all");
+                      query.set("");
+                    }}
+                  />
+                )
+              }
+            />
           }
         >
-          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 14 }}>
+          <View
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fill, minmax(360px, 1fr))",
+              gap: 14,
+            }}
+          >
             <Each of={visibleProfiles()} key={(p) => p.id}>
               {(p) => {
                 const isRunning = () => p().chrome.state === "running";
@@ -338,113 +419,285 @@ export function ProfilesScreen(props: {
                   p().chrome.state === "stopped" || p().chrome.state === "error";
                 const canStop = () => isRunning() || isStarting();
                 const canDelete = () => canStart();
+                const hasError = () =>
+                  Boolean(p().chrome.error) ||
+                  Boolean(p().proxy?.lastCheck && !p().proxy!.lastCheck!.ok);
+                const errorSummary = () => {
+                  if (p().chrome.error) return p().chrome.error!;
+                  if (p().proxy?.lastCheck && !p().proxy!.lastCheck!.ok) {
+                    return p().proxy!.lastCheck!.error ?? "Proxy unreachable";
+                  }
+                  return "";
+                };
 
                 return (
                   <Card
                     testID={`profile-card-${p().id}`}
-                    style={{ width: 356, gap: 12 }}
+                    padding={16}
+                    style={{ gap: 12 }}
                   >
-                    {/* Header */}
-                    <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-                      <AvatarBadge index={p().avatar} name={p().name} size={38} />
-                      <View style={{ flex: 1, minWidth: 0 }}>
+                    {/* Top Row: Avatar, Name + 1-line Note, Right-Aligned Credits + Session Pill */}
+                    <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 10 }}>
+                      <AvatarBadge index={p().avatar} name={p().name} size={34} />
+                      <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
                         <Text
-                          class="text-foreground"
-                          style={{ fontSize: 15, fontWeight: "700", numberOfLines: 1 }}
+                          style={{
+                            fontSize: 14,
+                            fontWeight: "650",
+                            letterSpacing: -0.2,
+                            color: STUDIO.textPrimary,
+                            numberOfLines: 1,
+                          }}
                         >
                           {p().name}
                         </Text>
-                        <If when={p().note}>
-                          <Text
-                            class="text-muted-foreground"
-                            style={{ fontSize: 12, numberOfLines: 1 }}
-                          >
-                            {p().note}
-                          </Text>
-                        </If>
+                        <Text
+                          style={{
+                            fontSize: 11.5,
+                            color: STUDIO.textSecondary,
+                            numberOfLines: 1,
+                          }}
+                        >
+                          {p().note || "Isolated browser worker"}
+                        </Text>
                       </View>
-                      <Pill
-                        label={
-                          p().flow.credits != null
-                            ? `${p().flow.credits} cr`
-                            : "Credits ?"
-                        }
-                        tone={p().flow.credits != null ? "accent" : "neutral"}
-                      />
+                      <View style={{ alignItems: "flex-end", gap: 4, flexShrink: 0 }}>
+                        <Text
+                          style={{
+                            fontSize: 12,
+                            fontWeight: "600",
+                            color:
+                              p().flow.credits != null
+                                ? STUDIO.textPrimary
+                                : STUDIO.textTertiary,
+                            ...MONO_TEXT,
+                          }}
+                        >
+                          {formatCredits(p().flow.credits)}
+                        </Text>
+                        <Pill
+                          label={
+                            p().session.state === "signed_in"
+                              ? "Signed In"
+                              : p().session.state === "signed_out"
+                                ? "Signed Out"
+                                : "Unchecked"
+                          }
+                          tone={sessionTone(p().session.state)}
+                          dot
+                        />
+                      </View>
                     </View>
 
-                    {/* Status Pills */}
-                    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-                      <Pill
-                        label={`Chrome: ${p().chrome.state}`}
-                        tone={chromeTone(p().chrome.state)}
+                    {/* Clean Single Inline Telemetry Strip (no recessed dark box) */}
+                    <View
+                      style={{
+                        flexDirection: "row",
+                        alignItems: "center",
+                        flexWrap: "wrap",
+                        gap: 6,
+                      }}
+                    >
+                      <View
+                        style={{
+                          width: 6,
+                          height: 6,
+                          borderRadius: 3,
+                          backgroundColor: STUDIO.tones[chromeTone(p().chrome.state)].dot,
+                          ...(isRunning() || isStarting()
+                            ? {
+                                animationName: "pulse",
+                                animationDuration: "1600ms",
+                                animationIterationCount: "infinite",
+                              }
+                            : {}),
+                        }}
                       />
+                      <Text
+                        style={{
+                          fontSize: 12,
+                          fontWeight: "500",
+                          color: isRunning() ? STUDIO.textPrimary : STUDIO.textSecondary,
+                        }}
+                      >
+                        {chromeStatusText(p())}
+                      </Text>
+                      <Text style={{ fontSize: 12, color: STUDIO.textTertiary }}>·</Text>
+                      <Text
+                        style={{
+                          fontSize: 11.5,
+                          color:
+                            p().proxy?.lastCheck && !p().proxy!.lastCheck!.ok
+                              ? STUDIO.tones.danger.fg
+                              : STUDIO.textSecondary,
+                          ...MONO_TEXT,
+                        }}
+                      >
+                        {proxySummaryText(p())}
+                      </Text>
+                      <If when={isRunning() && p().chrome.controlMode !== "agent_managed"}>
+                        <Pill
+                          label={
+                            p().chrome.controlMode === "needs_human"
+                              ? "Needs Human"
+                              : "Human Takeover"
+                          }
+                          tone={
+                            p().chrome.controlMode === "needs_human" ? "danger" : "warn"
+                          }
+                        />
+                      </If>
                       <If when={p().chrome.parked}>
-                        <Pill label="Parked" tone="neutral" />
+                        <Text style={{ fontSize: 11.5, color: STUDIO.textTertiary }}>
+                          · Parked
+                        </Text>
                       </If>
                       <If when={p().chrome.resting}>
-                        <Pill label="Resting" tone="warn" />
+                        <Text style={{ fontSize: 11.5, color: STUDIO.tones.warn.fg }}>
+                          · Resting
+                        </Text>
                       </If>
-                      <Pill
-                        label={
-                          p().session.state === "signed_in"
-                            ? "Signed In"
-                            : p().session.state === "signed_out"
-                              ? "Signed Out"
-                              : "Session Unknown"
-                        }
-                        tone={sessionTone(p().session.state)}
-                      />
                     </View>
 
-                    {/* Proxy Box */}
-                    <View class="bg-muted rounded-lg px-3 py-2" style={{ gap: 3 }}>
-                      <Text class="text-foreground" style={{ fontSize: 12, fontWeight: "600" }}>
-                        {p().proxy
-                          ? `${p().proxy!.scheme}://${p().proxy!.host}:${p().proxy!.port}${p().proxy!.username ? ` (${p().proxy!.username})` : ""}`
-                          : "Direct Connection (No Proxy)"}
-                      </Text>
-                      <If when={p().proxy?.lastCheck}>
-                        {(chk) => (
+                    {/* Soft Rose Callout ONLY on Actual Errors */}
+                    <If when={hasError()}>
+                      <View
+                        style={{
+                          flexDirection: "row",
+                          alignItems: "center",
+                          gap: 8,
+                          paddingHorizontal: 10,
+                          paddingVertical: 7,
+                          borderRadius: 8,
+                          borderCurve: "continuous",
+                          backgroundColor: STUDIO.tones.danger.bg,
+                          borderWidth: 1,
+                          borderColor: STUDIO.tones.danger.border,
+                        }}
+                      >
+                        <Icon name="alert" size={13} color={STUDIO.tones.danger.dot} />
+                        <Text
+                          style={{
+                            fontSize: 11.5,
+                            color: STUDIO.tones.danger.fg,
+                            flex: 1,
+                            numberOfLines: 2,
+                          }}
+                        >
+                          {errorSummary()}
+                        </Text>
+                      </View>
+                    </If>
+
+                    <If when={p().chrome.takeoverReason}>
+                      {(reason) => (
+                        <View
+                          style={{
+                            flexDirection: "row",
+                            alignItems: "center",
+                            gap: 8,
+                            paddingHorizontal: 10,
+                            paddingVertical: 7,
+                            borderRadius: 8,
+                            borderCurve: "continuous",
+                            backgroundColor: STUDIO.tones.warn.bg,
+                            borderWidth: 1,
+                            borderColor: STUDIO.tones.warn.border,
+                          }}
+                        >
+                          <Icon name="user" size={13} color={STUDIO.tones.warn.dot} />
                           <Text
                             style={{
-                              fontSize: 11,
-                              color: chk().ok ? "#248A3D" : "#D70015",
+                              fontSize: 11.5,
+                              color: STUDIO.tones.warn.fg,
+                              flex: 1,
+                              numberOfLines: 2,
                             }}
                           >
-                            {chk().ok
-                              ? `OK · ${chk().ip ?? ""} ${chk().countryCode ?? ""} ${chk().latencyMs != null ? `(${chk().latencyMs}ms)` : ""}`
-                              : `Failed · ${chk().error ?? "Unreachable"}`}
+                            Takeover: {reason()}
                           </Text>
-                        )}
-                      </If>
-                      <If when={p().chrome.error}>
-                        {(err) => (
-                          <Text style={{ fontSize: 11, color: "#D70015" }}>
-                            Chrome error: {err()}
-                          </Text>
-                        )}
-                      </If>
-                    </View>
+                        </View>
+                      )}
+                    </If>
 
-                    {/* Primary Chrome Controls */}
-                    <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                    {/* Unified, Crystal-Clear Action Semantics */}
+                    <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
                       <If when={canStart()}>
+                        <If
+                          when={p().session.state === "signed_in"}
+                          else={
+                            <>
+                              <ActionButton
+                                label="Sign In with Chrome"
+                                icon="user"
+                                size="sm"
+                                variant="primary"
+                                loading={props.bridge.busy() === `chrome:${p().id}`}
+                                onPress={() => void props.bridge.startChrome(p().id, "plain")}
+                              />
+                              <ActionButton
+                                label="Open Embedded"
+                                icon="play"
+                                size="sm"
+                                variant="ghost"
+                                loading={props.bridge.busy() === `chrome:${p().id}`}
+                                onPress={() => void props.bridge.startChrome(p().id, "control")}
+                              />
+                            </>
+                          }
+                        >
+                          <ActionButton
+                            label="Launch Browser"
+                            icon="play"
+                            size="sm"
+                            variant="secondary"
+                            loading={props.bridge.busy() === `chrome:${p().id}`}
+                            onPress={() => void props.bridge.startChrome(p().id, "control")}
+                          />
+                          <ActionButton
+                            label="Re-auth"
+                            icon="user"
+                            size="sm"
+                            variant="ghost"
+                            loading={props.bridge.busy() === `chrome:${p().id}`}
+                            onPress={() => void props.bridge.startChrome(p().id, "plain")}
+                          />
+                        </If>
+                      </If>
+
+                      <If when={isRunning()}>
                         <ActionButton
-                          label="Open Chrome"
+                          label="Open Viewer"
+                          icon="browsers"
                           size="sm"
                           variant="primary"
-                          loading={props.bridge.busy() === `chrome:${p().id}`}
-                          onPress={() => void props.bridge.startChrome(p().id, "control")}
+                          onPress={() => props.onInspectBrowser(p())}
                         />
-                        <ActionButton
-                          label="Sign In"
-                          size="sm"
-                          variant="secondary"
-                          loading={props.bridge.busy() === `chrome:${p().id}`}
-                          onPress={() => void props.bridge.startChrome(p().id, "plain")}
-                        />
+                        <If
+                          when={p().chrome.controlMode !== "agent_managed"}
+                          else={
+                            <ActionButton
+                              label="Take Over"
+                              size="sm"
+                              variant="secondary"
+                              loading={props.bridge.busy() === `takeover:${p().id}`}
+                              onPress={() => {
+                                void props.bridge.takeOverBrowser(p().id);
+                                props.onInspectBrowser(p());
+                              }}
+                            />
+                          }
+                        >
+                          <ActionButton
+                            label="Hand Back"
+                            size="sm"
+                            variant="secondary"
+                            loading={props.bridge.busy() === `handback:${p().id}`}
+                            onPress={() => void props.bridge.handBackBrowser(p().id)}
+                          />
+                        </If>
                       </If>
+
                       <If when={canStop()}>
                         <ActionButton
                           label="Stop"
@@ -454,72 +707,80 @@ export function ProfilesScreen(props: {
                           onPress={() => void props.bridge.stopChrome(p().id)}
                         />
                       </If>
-                      <If when={isRunning()}>
-                        <ActionButton
-                          label="Focus"
-                          size="sm"
-                          variant="secondary"
-                          onPress={() => void props.bridge.focusChrome(p().id)}
-                        />
-                        <ActionButton
-                          label="Park"
-                          size="sm"
-                          variant="secondary"
-                          onPress={() => void props.bridge.parkChrome(p().id)}
-                        />
-                        <ActionButton
-                          label="Live View"
-                          size="sm"
-                          variant="secondary"
-                          onPress={() => props.onInspectBrowser(p())}
-                        />
-                      </If>
                     </View>
 
-                    {/* Utility Controls */}
+                    {/* Quiet Bottom Utility Row */}
                     <View
-                      class="border-t border-border"
                       style={{
-                        paddingTop: 8,
+                        borderTopWidth: 1,
+                        borderTopColor: STUDIO.borderSubtle,
+                        paddingTop: 9,
                         flexDirection: "row",
+                        alignItems: "center",
+                        justifyContent: "space-between",
                         flexWrap: "wrap",
                         gap: 6,
-                        justifyContent: "space-between",
                       }}
                     >
-                      <View style={{ flexDirection: "row", gap: 6 }}>
+                      <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+                        <ActionButton
+                          label="Check Session"
+                          size="xs"
+                          variant="ghost"
+                          loading={props.bridge.busy() === `session:${p().id}`}
+                          onPress={() => void props.bridge.refreshSession(p().id)}
+                        />
                         <If when={p().proxy}>
                           <ActionButton
                             label="Check Proxy"
-                            size="sm"
+                            size="xs"
                             variant="ghost"
                             loading={props.bridge.busy() === `proxy:${p().id}`}
                             onPress={() => void props.bridge.checkProxy({ profileId: p().id })}
                           />
                         </If>
-                        <ActionButton
-                          label="Check Session"
-                          size="sm"
-                          variant="ghost"
-                          loading={props.bridge.busy() === `session:${p().id}`}
-                          onPress={() => void props.bridge.refreshSession(p().id)}
-                        />
                       </View>
-                      <View style={{ flexDirection: "row", gap: 6 }}>
+                      <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
                         <ActionButton
                           label="Edit"
-                          size="sm"
+                          icon="edit"
+                          size="xs"
                           variant="ghost"
                           onPress={() => openEditModal(p())}
                         />
-                        <ActionButton
+                        <Button
                           testID={`profile-delete-${p().name}`}
-                          label="Delete"
-                          size="sm"
-                          variant="ghost"
                           disabled={!canDelete()}
                           onPress={() => void props.bridge.deleteProfile(p().id)}
-                        />
+                          style={{
+                            flexDirection: "row",
+                            alignItems: "center",
+                            gap: 5,
+                            paddingHorizontal: 8,
+                            paddingVertical: 4,
+                            borderRadius: 7,
+                            borderCurve: "continuous",
+                            backgroundColor: "transparent",
+                            cursor: "pointer",
+                            ...SMOOTH_TRANSITION,
+                          }}
+                          hoverStyle={{
+                            backgroundColor: STUDIO.tones.danger.bg,
+                          }}
+                          activeStyle={{ opacity: 0.8 }}
+                          disabledStyle={{ opacity: 0.35 }}
+                        >
+                          <Icon name="trash" size={12} color={STUDIO.tones.danger.fg} />
+                          <Text
+                            style={{
+                              fontSize: 11.5,
+                              fontWeight: "500",
+                              color: STUDIO.tones.danger.fg,
+                            }}
+                          >
+                            Delete
+                          </Text>
+                        </Button>
                       </View>
                     </View>
                   </Card>
@@ -535,7 +796,7 @@ export function ProfilesScreen(props: {
         testID="profile-modal"
         open={modalOpen()}
         title={editingId() ? "Edit Profile" : "Add Profile"}
-        subtitle="Each profile gets an isolated Chrome user-data directory, cookies, and optional proxy."
+        subtitle="Each profile gets an isolated user-data directory, cookies, and optional proxy."
         onClose={() => modalOpen.set(false)}
         width={540}
         footer={
@@ -558,7 +819,7 @@ export function ProfilesScreen(props: {
           </View>
         }
       >
-        <Scroll style={{ maxHeight: 420 }} contentStyle={{ gap: 12 }}>
+        <Scroll style={{ maxHeight: 430 }} contentStyle={{ gap: 14 }}>
           <Field label="Profile Name">
             <TextInput
               testID="profile-name-input"
@@ -578,7 +839,7 @@ export function ProfilesScreen(props: {
           </Field>
 
           <Field label="Avatar Color">
-            <View style={{ flexDirection: "row", gap: 8 }}>
+            <View style={{ flexDirection: "row", gap: 8, alignItems: "center" }}>
               <Each of={AVATAR_COLORS} key={(c) => c}>
                 {(color, idx) => (
                   <Button
@@ -588,8 +849,17 @@ export function ProfilesScreen(props: {
                       height: 28,
                       borderRadius: 14,
                       backgroundColor: color(),
-                      borderWidth: formAvatar() === idx() ? 3 : 0,
-                      borderColor: "#FFFFFF",
+                      borderWidth: formAvatar() === idx() ? 2.5 : 1,
+                      borderColor:
+                        formAvatar() === idx()
+                          ? STUDIO.textPrimary
+                          : "rgba(255, 255, 255, 0.16)",
+                      boxShadow:
+                        formAvatar() === idx()
+                          ? `0 0 0 3px ${color()}44`
+                          : undefined,
+                      cursor: "pointer",
+                      ...SMOOTH_TRANSITION,
                     }}
                   />
                 )}
@@ -597,8 +867,9 @@ export function ProfilesScreen(props: {
             </View>
           </Field>
 
-          <Field label="Proxy">
+          <Field label="Proxy Route">
             <ChipGroup
+              variant="segmented"
               options={editingId() ? PROXY_EDIT_OPTIONS : PROXY_MODE_OPTIONS}
               value={formProxyMode()}
               onChange={(v) => formProxyMode.set(v)}
@@ -630,17 +901,42 @@ export function ProfilesScreen(props: {
             </Field>
             <If when={rawProxyCheck()}>
               {(chk) => (
-                <Text style={{ fontSize: 12, color: chk().ok ? "#248A3D" : "#D70015" }}>
-                  {chk().ok
-                    ? `Reachable: ${chk().ip ?? ""} (${chk().countryCode ?? ""}) ${chk().latencyMs ?? 0}ms`
-                    : `Check failed: ${chk().error ?? "Error"}`}
-                </Text>
+                <View
+                  style={{
+                    paddingHorizontal: 11,
+                    paddingVertical: 8,
+                    borderRadius: 9,
+                    backgroundColor: chk().ok
+                      ? STUDIO.tones.success.bg
+                      : STUDIO.tones.danger.bg,
+                    borderWidth: 1,
+                    borderColor: chk().ok
+                      ? STUDIO.tones.success.border
+                      : STUDIO.tones.danger.border,
+                  }}
+                >
+                  <Text
+                    style={{
+                      fontSize: 12,
+                      fontWeight: "600",
+                      color: chk().ok
+                        ? STUDIO.tones.success.fg
+                        : STUDIO.tones.danger.fg,
+                      ...TABULAR_NUMS,
+                    }}
+                  >
+                    {chk().ok
+                      ? `Reachable · ${chk().ip ?? ""} (${chk().countryCode ?? ""}) ${chk().latencyMs ?? 0}ms`
+                      : `Check failed: ${chk().error ?? "Error"}`}
+                  </Text>
+                </View>
               )}
             </If>
           </If>
 
           <Field label="Timezone Emulation">
             <ChipGroup
+              variant="segmented"
               options={FOLLOW_MODE_OPTIONS}
               value={formTzMode()}
               onChange={(v) => formTzMode.set(v)}
@@ -656,6 +952,7 @@ export function ProfilesScreen(props: {
 
           <Field label="Language Emulation">
             <ChipGroup
+              variant="segmented"
               options={FOLLOW_MODE_OPTIONS}
               value={formLangMode()}
               onChange={(v) => formLangMode.set(v)}
@@ -676,11 +973,16 @@ export function ProfilesScreen(props: {
         testID="bulk-proxy-modal"
         open={bulkOpen()}
         title="Bulk Add Profiles from Proxy List"
-        subtitle="Creates one profile per proxy line. Blank lines and # comments are skipped."
+        subtitle="Creates one isolated profile per proxy line. Blank lines and # comments are skipped."
         onClose={() => bulkOpen.set(false)}
         width={520}
         footer={
-          <View style={{ flexDirection: "row", gap: 8 }}>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+            <If when={bulkLineCount() > 0}>
+              <Text style={{ fontSize: 11.5, color: STUDIO.textSecondary, ...TABULAR_NUMS }}>
+                {bulkLineCount()} proxy line{bulkLineCount() === 1 ? "" : "s"} detected
+              </Text>
+            </If>
             <ActionButton
               label="Cancel"
               variant="ghost"
@@ -689,6 +991,7 @@ export function ProfilesScreen(props: {
             <ActionButton
               testID="bulk-proxy-submit-btn"
               label="Import Profiles"
+              icon="layers"
               variant="primary"
               loading={props.bridge.busy() === "profile:bulk"}
               onPress={() => void submitBulkAdd()}
@@ -712,7 +1015,7 @@ export function ProfilesScreen(props: {
               onChange={(v) => bulkRaw.set(v)}
               placeholder={"1.2.3.4:8080\nsocks5://user:pass@5.6.7.8:1080"}
               multiline
-              minHeight={130}
+              minHeight={136}
             />
           </Field>
         </View>

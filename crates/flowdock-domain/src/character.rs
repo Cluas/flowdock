@@ -89,6 +89,8 @@ pub struct Character {
     pub name: String,
     pub personality: String,
     pub portrait_token: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub portrait_path: Option<String>,
     pub body_token: Option<String>,
     pub voice: VoiceChoice,
     pub content_hash: String,

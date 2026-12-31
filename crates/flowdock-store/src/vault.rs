@@ -165,14 +165,11 @@ impl MacOsKeychainVault {
         {
             return cached;
         }
-        const ERR_SEC_ITEM_NOT_FOUND: i32 = -25300;
-        let ok = match security_framework::passwords::get_generic_password(
-            &self.service,
-            &self.account,
-        ) {
-            Ok(bytes) => bytes.len() == KEY_LEN,
-            Err(err) => err.code() == ERR_SEC_ITEM_NOT_FOUND,
-        };
+        // Check default Keychain availability without reading secret bytes
+        // (avoids blocking app startup on an interactive Keychain prompt when
+        // no encrypted secrets have been requested yet; encrypt/decrypt still
+        // strictly fail closed via load_or_create_key()).
+        let ok = security_framework::os::macos::keychain::SecKeychain::default().is_ok();
         if let Ok(mut guard) = self.cached_available.lock() {
             *guard = Some(ok);
         }

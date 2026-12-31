@@ -46,6 +46,12 @@ pub struct MentionState {
 #[serde(rename_all = "camelCase")]
 pub struct ComposerState {
     pub agent: Option<Ctl>,
+    #[serde(default)]
+    pub agent_settings: Option<Ctl>,
+    #[serde(default)]
+    pub direct_command: bool,
+    #[serde(default)]
+    pub direct_command_remove: Option<Ctl>,
     pub textbox: Option<Ctl>,
     pub text: String,
     #[serde(default)]
@@ -272,6 +278,22 @@ pub struct FocusState {
     pub value: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DomMediaItem {
+    pub media_id: String,
+    pub url: String,
+    pub kind: String,
+    #[serde(default)]
+    pub ready: bool,
+    #[serde(default)]
+    pub is_video_tile: bool,
+    #[serde(default)]
+    pub x: Option<f64>,
+    #[serde(default)]
+    pub y: Option<f64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Query {
@@ -283,8 +305,10 @@ pub enum Query {
     Option { title: String },
     Tooltip,
     Images,
+    Media,
     ProjectOption { title: String },
     NewProject,
+    DirectCommand { command: String },
     Character,
     Voice,
     Timeline,
@@ -302,7 +326,7 @@ pub const PROBE_JS: &str = r#"(q) => {
   const text = (e) => { let t = ' ' + (e.innerText || e.textContent || '').replace(/\s+/g, ' ') + ' '; for (const i of icons(e)) t = t.replace(' ' + i + ' ', ' '); return t.replace(/\s+/g, ' ').trim(); };
   const ctl = (e) => shown(e) ? Object.assign(box(e), { text: text(e).slice(0, 200), icons: icons(e), disabled: !!(e.disabled || e.getAttribute('aria-disabled') === 'true'), checked: e.getAttribute('aria-checked') === 'true' || e.getAttribute('aria-selected') === 'true' }) : null;
   const num = (s) => { const m = /(\d[\d.,]*)/.exec(s || ''); return m ? Number(m[1].replace(/[.,]/g, '')) : null; };
-  const overlay = () => document.querySelector('.cdk-overlay-container') || document.body;
+  const overlay = () => document.querySelector('.cdk-overlay-container') || document.body || document.documentElement;
   const HOME = 'flow-home-page, .home-page-container';
   const MEDIA_IMG = /^https:\/\/(?:flow-content\.google\/image\/|flow\.google\.com\/asb\/|lh3\.googleusercontent\.com\/asb\/)/;
   const NEW_PROJECT = 'button.projects-grid-new-project-button, button.mdc-fab, button.mat-mdc-fab';
@@ -312,7 +336,7 @@ pub const PROBE_JS: &str = r#"(q) => {
     case 'page': {
       const c = composer();
       const tf = [...document.querySelectorAll('input.editable-text-input')].find(shown);
-      const res = { url: location.href, title: tf ? field(tf) : null, lang: document.documentElement.lang || '', ready: document.readyState, composer: null, newProject: null, snack: null, picker: shown(document.querySelector('.sidebar-upload-btn')), overlay: !!overlay().querySelector('.cdk-overlay-pane *'),
+      const res = { url: location.href, title: tf ? field(tf) : null, lang: (document.documentElement && document.documentElement.lang) || '', ready: document.readyState, composer: null, newProject: null, snack: null, picker: shown(document.querySelector('.sidebar-upload-btn')), overlay: !!(overlay() && overlay().querySelector('.cdk-overlay-pane *')),
         account: !!document.querySelector('a[href^="https://accounts.google.com/SignOutOptions"]'),
         signIn: location.hostname === 'accounts.google.com' || [...document.querySelectorAll('a[href*="accounts.google.com/ServiceLogin"], a[href*="accounts.google.com/v3/signin"], a[href*="accounts.google.com/AccountChooser"]')].some(shown),
         challenge: [...document.querySelectorAll('iframe[src*="/recaptcha/"][src*="bframe"]')].some(shown) };
@@ -321,6 +345,9 @@ pub const PROBE_JS: &str = r#"(q) => {
         const agent = c.root.querySelector('.agent-mode-chip, flow-agent-mode-switch button[aria-pressed]');
         res.composer = {
           agent: agent && agent.getAttribute('aria-pressed') === 'true' ? ctl(agent) : null,
+          agentSettings: ctl(c.root.querySelector('.agent-settings-button')),
+          directCommand: !!c.root.querySelector('button.direct-command-chip-remove'),
+          directCommandRemove: ctl(c.root.querySelector('button.direct-command-chip-remove')),
           textbox: ctl(c.textbox),
           text: (c.textbox.innerText || '').trim().slice(0, 400),
           mentions: [...c.textbox.querySelectorAll('.mention-chip[data-entity-id]')].map((m) => ({ id: m.getAttribute('data-entity-id') || '', invalid: m.classList.contains('mention-chip-invalid') })),
@@ -344,6 +371,7 @@ pub const PROBE_JS: &str = r#"(q) => {
     }
     case 'settings': {
       const root = overlay();
+      if (!root) return { radios: [], model: null, aspect: null, cost: null, duration: null };
       const radios = [...root.querySelectorAll('button[role=radio].mat-button-toggle-button')].map((b) => { const v = ctl(b); return v ? Object.assign(v, { group: b.getAttribute('name') || '' }) : null; }).filter(Boolean);
       const trig = [...root.querySelectorAll('button[aria-haspopup=menu]')].find((b) => !b.classList.contains('aspect-ratio-menu-trigger') && icons(b).includes('arrow_drop_down'));
       const cost = root.querySelector('.credit-cost-link');
@@ -357,8 +385,10 @@ pub const PROBE_JS: &str = r#"(q) => {
       const any = [...document.querySelectorAll('button')].filter((b) => shown(b) && b.getBoundingClientRect().top < 120 && icons(b).includes('download'));
       return { url: location.href, download: ctl(head), downloadAny: ctl(any[0] || null) };
     }
-    case 'menu':
-      return [...overlay().querySelectorAll('[role=menuitem], [role=menuitemradio]')].map((b) => { const v = ctl(b); return v ? Object.assign(v, { label: v.text.replace(/^\p{Extended_Pictographic}\s*/u, '').trim() }) : null; }).filter(Boolean);
+    case 'menu': {
+      const root = overlay();
+      return root ? [...root.querySelectorAll('[role=menuitem], [role=menuitemradio]')].map((b) => { const v = ctl(b); return v ? Object.assign(v, { label: v.text.replace(/^\p{Extended_Pictographic}\s*/u, '').trim() }) : null; }).filter(Boolean) : [];
+    }
     case 'picker': {
       const up = document.querySelector('.sidebar-upload-btn');
       const scope = (up && (up.closest('.cdk-overlay-pane') || up.closest('[role=dialog]'))) || overlay();
@@ -373,6 +403,10 @@ pub const PROBE_JS: &str = r#"(q) => {
       if (!b) return null;
       b.scrollIntoView({ block: 'center' });
       return ctl(b);
+    }
+    case 'directCommand': {
+      const b = [...document.querySelectorAll('button.direct-command-option, [role=option].direct-command-option')].find((e) => shown(e) && (e.textContent || '').includes(q.command));
+      return ctl(b || null);
     }
     case 'projectOption': {
       const o = [...overlay().querySelectorAll('mat-option')].find((e) => text(e) === q.title);
@@ -458,7 +492,93 @@ pub const PROBE_JS: &str = r#"(q) => {
     case 'images': {
       const out = {};
       for (const img of document.querySelectorAll('img')) { const m = /^https:\/\/flow-content\.google\/image\/([0-9a-f-]{36})\?/.exec(img.src || ''); if (m) out[m[1]] = img.src; }
+      for (const vt of document.querySelectorAll('flow-video-tile')) {
+        const img = vt.querySelector('img');
+        const src = (img && img.src) || '';
+        if (src && /^https:\/\/(?:flow-content\.google\/|flow\.google\.com\/asb\/|lh3\.googleusercontent\.com\/asb\/)/.test(src)) {
+          const key = 'vt:' + src.split('?')[0];
+          if (!seen.has(key)) {
+            seen.add(key);
+            const r = vt.getBoundingClientRect();
+            out.push({
+              mediaId: key,
+              url: src,
+              kind: 'video_tile',
+              ready: !!(img && img.complete && img.naturalWidth > 0 && r.width > 10 && r.height > 10),
+              isVideoTile: true,
+              x: Math.round(r.left + r.width / 2),
+              y: Math.round(r.top + r.height / 2),
+            });
+          }
+        }
+      }
       for (const img of document.querySelectorAll('img[data-media-id]')) { const id = img.getAttribute('data-media-id'); if (id && !out[id] && /^https:\/\/(?:flow\.google\.com|lh3\.googleusercontent\.com)\/asb\//.test(img.src || '')) out[id] = img.src; }
+      return out;
+    }
+    case 'media': {
+      const out = [];
+      const seen = new Set();
+      for (const v of document.querySelectorAll('video')) {
+        const src = v.currentSrc || v.src || (v.querySelector('source') && v.querySelector('source').src) || '';
+        const m = /^https:\/\/flow-content\.google\/video\/([0-9a-f-]{36})\?/.exec(src);
+        const id = (m && m[1]) || v.getAttribute('data-media-id') || (v.closest('[data-media-id]') && v.closest('[data-media-id]').getAttribute('data-media-id')) || '';
+        if (id && src && !seen.has('v:' + id)) {
+          seen.add('v:' + id);
+          out.push({ mediaId: id, url: src, kind: 'video', ready: true, isVideoTile: true });
+        }
+      }
+      for (const vt of document.querySelectorAll('flow-video-tile')) {
+        const img = vt.querySelector('img');
+        const src = (img && img.src) || '';
+        if (src && /^https:\/\/(?:flow-content\.google\/|flow\.google\.com\/asb\/|lh3\.googleusercontent\.com\/asb\/)/.test(src)) {
+          const key = 'vt:' + src.split('?')[0];
+          if (!seen.has(key)) {
+            seen.add(key);
+            const r = vt.getBoundingClientRect();
+            out.push({
+              mediaId: key,
+              url: src,
+              kind: 'video_tile',
+              ready: !!(img && img.complete && img.naturalWidth > 0 && r.width > 10 && r.height > 10),
+              isVideoTile: true,
+              x: Math.round(r.left + r.width / 2),
+              y: Math.round(r.top + r.height / 2),
+            });
+          }
+        }
+      }
+      for (const img of document.querySelectorAll('img[data-media-id]')) {
+        const id = img.getAttribute('data-media-id');
+        const src = img.src || '';
+        if (id && !seen.has(id) && /^https:\/\/(?:flow-content\.google\/|flow\.google\.com\/asb\/|lh3\.googleusercontent\.com\/asb\/)/.test(src)) {
+          seen.add(id);
+          const tile = img.closest('flow-tile-container, [role=listitem], .tile-container') || img.parentElement;
+          const tileTxt = tile ? (tile.innerText || '') : '';
+          const isVid = !!(tile && (tile.querySelector('video') || /\b0:\d\d\b/.test(tileTxt) || icons(tile).includes('play_arrow') || icons(tile).includes('videocam')));
+          out.push({ mediaId: id, url: src, kind: 'image', ready: !!(img.complete && img.naturalWidth > 0), isVideoTile: isVid });
+        }
+      }
+      for (const img of document.querySelectorAll('img')) {
+        const m = /^https:\/\/flow-content\.google\/image\/([0-9a-f-]{36})\?/.exec(img.src || '');
+        if (m && !seen.has(m[1])) {
+          seen.add(m[1]);
+          out.push({ mediaId: m[1], url: img.src, kind: 'image', ready: !!(img.complete && img.naturalWidth > 0), isVideoTile: false });
+        }
+      }
+      let failIdx = 0;
+      for (const tile of document.querySelectorAll('flow-tile-container, flow-grid-tile-container')) {
+        const t = (tile.innerText || '').replace(/\s+/g, ' ').trim();
+        if (/failed to generate|you will be refunded/i.test(t)) {
+          const row = tile.closest('.batch-container');
+          const rowTxt = row ? (row.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 80) : String(failIdx);
+          const key = 'fail:' + rowTxt;
+          failIdx++;
+          if (!seen.has(key)) {
+            seen.add(key);
+            out.push({ mediaId: key, url: t.slice(0, 160), kind: 'failed', ready: true, isVideoTile: false });
+          }
+        }
+      }
       return out;
     }
   }

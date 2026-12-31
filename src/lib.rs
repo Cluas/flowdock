@@ -64,10 +64,22 @@ impl FlowDockEngine {
                 .map_err(|e| js_err(format!("Failed to start Tokio runtime: {e}")))?,
         );
 
-        let data_dir = resolve_data_dir();
-        let library_dir = resolve_library_dir(&data_dir);
         let use_memory_vault = std::env::var("FLOWDOCK_TEST_VAULT")
             .is_ok_and(|v| v == "memory" || v == "1" || v == "true");
+        let data_dir = if use_memory_vault
+            && std::env::var("FLOWDOCK_DATA_DIR")
+                .map(|v| v.trim().is_empty())
+                .unwrap_or(true)
+        {
+            std::env::temp_dir().join(format!("flowdock-test-{}", std::process::id()))
+        } else {
+            resolve_data_dir()
+        };
+        let library_dir = if use_memory_vault {
+            data_dir.join("library")
+        } else {
+            resolve_library_dir(&data_dir)
+        };
 
         let svc = StudioService::open(ServiceConfig {
             data_dir,
@@ -152,7 +164,15 @@ impl FlowDockEngine {
 
     /// Reveals a file or opens a folder inside FlowDock's data or library directory in macOS Finder.
     pub fn open_in_finder(&self, target_path: String) -> Result<(), JsError> {
-        let target = std::fs::canonicalize(PathBuf::from(&target_path))
+        let stripped = target_path
+            .strip_prefix("file://")
+            .unwrap_or(&target_path)
+            .to_string();
+        let lib_dir = self.svc.library_dir();
+        if PathBuf::from(&stripped) == lib_dir {
+            let _ = std::fs::create_dir_all(&lib_dir);
+        }
+        let target = std::fs::canonicalize(PathBuf::from(&stripped))
             .map_err(|e| js_err(format!("Invalid Finder target path: {e}")))?;
         let allowed_roots = [
             std::fs::canonicalize(&self.svc.data_dir).ok(),
@@ -200,6 +220,9 @@ impl FlowDockEngine {
                 )
                 .await;
                 flowdock_service::runtime::close_resting_forwarder(&svc.runtimes, &pid).await;
+            }
+            if let Some(cef) = svc.cef_host.lock().await.take() {
+                cef.shutdown().await;
             }
             if let Some(ctrl) = svc.api.lock().await.as_mut() {
                 ctrl.stop().await;
@@ -300,6 +323,24 @@ async fn dispatch_action(
         "parkChrome" => {
             let id = str_field(&payload, "id")?;
             svc.park_chrome(&id).map_err(|e| e.to_string())?;
+            json!({ "ok": true })
+        }
+        "takeOverBrowser" => {
+            let id = str_field(&payload, "id")?;
+            let reason = payload
+                .get("reason")
+                .and_then(Value::as_str)
+                .map(String::from);
+            svc.take_over_browser(&id, reason)
+                .await
+                .map_err(|e| e.to_string())?;
+            json!({ "ok": true })
+        }
+        "handBackBrowser" => {
+            let id = str_field(&payload, "id")?;
+            svc.hand_back_browser(&id)
+                .await
+                .map_err(|e| e.to_string())?;
             json!({ "ok": true })
         }
         "openUrl" => {
@@ -460,6 +501,14 @@ async fn dispatch_action(
             let path = str_field(&payload, "path")?;
             let asset = svc
                 .stage_local_file(std::path::Path::new(&path))
+                .map_err(|e| e.to_string())?;
+            serde_json::to_value(asset).map_err(|e| e.to_string())?
+        }
+        "stageBytes" => {
+            let name = str_field(&payload, "name")?;
+            let data_base64 = str_field(&payload, "dataBase64")?;
+            let asset = svc
+                .stage_base64_asset(&name, &data_base64)
                 .map_err(|e| e.to_string())?;
             serde_json::to_value(asset).map_err(|e| e.to_string())?
         }

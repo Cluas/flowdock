@@ -74,7 +74,18 @@ impl QueueHost for ServiceQueueHost {
             .map(|r| r.state)
             .unwrap_or(ChromeState::Stopped);
         let mode = map.get(profile_id).and_then(|r| r.mode);
+        let control_mode = map
+            .get(profile_id)
+            .map(|r| r.control_mode)
+            .unwrap_or(flowdock_domain::ControlMode::AgentManaged);
         drop(map);
+
+        if control_mode != flowdock_domain::ControlMode::AgentManaged {
+            return Readiness::NotReady {
+                reason: "Paused for Human Takeover — click Hand Back to resume".into(),
+                can_start: false,
+            };
+        }
 
         match (state, mode) {
             (ChromeState::Running, Some(ChromeMode::Control)) => Readiness::Ready,
@@ -138,6 +149,8 @@ impl QueueHost for ServiceQueueHost {
                 "https://flow.google.com/",
                 settings.park_chrome,
                 settings.chrome_path.as_deref(),
+                flowdock_domain::BrowserEngine::Chrome,
+                None,
             )
             .await
             {
@@ -294,6 +307,27 @@ impl QueueHost for ServiceQueueHost {
                 if err.code == "cancelled" {
                     RunOutcome::Cancelled
                 } else {
+                    if matches!(
+                        err.kind,
+                        flowdock_flow::FailureKind::SignedOut
+                            | flowdock_flow::FailureKind::Unusual
+                            | flowdock_flow::FailureKind::Consent
+                    ) {
+                        if err.kind == flowdock_flow::FailureKind::SignedOut {
+                            let _ = self.store.set_session(
+                                profile_id,
+                                SessionState::SignedOut,
+                                chrono::Utc::now().timestamp_millis(),
+                            );
+                        }
+                        let _ = crate::runtime::set_profile_control_mode(
+                            &self.runtimes,
+                            &self.events,
+                            profile_id,
+                            flowdock_domain::ControlMode::NeedsHuman,
+                            Some(err.message.clone()),
+                        );
+                    }
                     RunOutcome::Failed(err)
                 }
             }

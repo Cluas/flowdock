@@ -1,11 +1,12 @@
 use flowdock_chrome::{
-    build_chrome_args, locate_chrome, prepare_chrome_prefs, read_cookie_names, ChromeLaunchSpec,
-    ChromeSession, ChromeSessionOptions, Emulation, OwnedPrefs, PlainChrome, PlainChromeOptions,
+    build_chrome_args, locate_cef_browser, locate_chrome, prepare_chrome_prefs, read_cookie_names,
+    CefHostClient, CefViewMode, ChromeLaunchSpec, ChromeSession, ChromeSessionOptions, Emulation,
+    OwnedPrefs, PlainChrome, PlainChromeOptions,
 };
 use flowdock_domain::{
-    chrome_ui_locale, infer_session_from_cookies, resolve_network, AppliedNetwork, ChromeMode,
-    ChromeState, ChromeView, FlowDockError, LiveInput, NetworkIdentity, ParsedProxy, Profile,
-    SessionState,
+    chrome_ui_locale, infer_session_from_cookies, resolve_network, AppliedNetwork, BrowserEngine,
+    ChromeMode, ChromeState, ChromeView, ControlMode, FlowDockError, LiveInput, NetworkIdentity,
+    ParsedProxy, Profile, SessionState,
 };
 use flowdock_proxy::{check_through_forwarder, Forwarder};
 use flowdock_store::Store;
@@ -36,6 +37,10 @@ pub enum ServiceEvent {
 pub enum ActiveChrome {
     Control(Arc<tokio::sync::Mutex<ChromeSession>>),
     Plain(Arc<tokio::sync::Mutex<PlainChrome>>),
+    Cef {
+        client: Arc<CefHostClient>,
+        view_mode: CefViewMode,
+    },
 }
 
 static NEXT_RUN_ID: AtomicU64 = AtomicU64::new(1);
@@ -45,6 +50,9 @@ pub struct ProfileRuntime {
     pub run_id: u64,
     pub state: ChromeState,
     pub mode: Option<ChromeMode>,
+    pub engine: Option<BrowserEngine>,
+    pub control_mode: ControlMode,
+    pub takeover_reason: Option<String>,
     pub started_at: Option<i64>,
     pub error: Option<String>,
     pub parked: bool,
@@ -62,6 +70,9 @@ impl ProfileRuntime {
             run_id: 0,
             state: ChromeState::Stopped,
             mode: None,
+            engine: None,
+            control_mode: ControlMode::AgentManaged,
+            takeover_reason: None,
             started_at: None,
             error: None,
             parked: false,
@@ -79,6 +90,7 @@ impl ProfileRuntime {
                 .try_lock()
                 .map(|s| s.list_tabs())
                 .unwrap_or_default(),
+            Some(ActiveChrome::Cef { client, .. }) => client.tabs(&self.profile_id),
             _ => Vec::new(),
         };
         ChromeView {
@@ -89,8 +101,68 @@ impl ProfileRuntime {
             tabs,
             parked: self.parked,
             resting: self.resting,
+            engine: self.engine,
+            control_mode: self.control_mode,
+            takeover_reason: self.takeover_reason.clone(),
         }
     }
+}
+
+pub async fn ensure_cef_host(
+    cef_host: &tokio::sync::Mutex<Option<Arc<CefHostClient>>>,
+    data_dir: &Path,
+) -> Result<Arc<CefHostClient>, FlowDockError> {
+    let mut guard = cef_host.lock().await;
+    if let Some(existing) = guard.as_ref()
+        && !existing.is_closed()
+    {
+        return Ok(existing.clone());
+    }
+    let install = locate_cef_browser(None);
+    let exe = install.path.ok_or_else(|| {
+        FlowDockError::chrome(
+            "Embedded CEF browser (FlowDockBrowser.app) not found. Build it with scripts/build-cef-browser.sh or switch Browser Engine to Chrome.",
+        )
+    })?;
+    let root_cache = data_dir.join("cef-root");
+    // macOS sockaddr_un.sun_path limit is 104 bytes; keep socket path short under /tmp.
+    let sock_path = std::path::PathBuf::from(format!("/tmp/fd-cef-{}.sock", std::process::id()));
+    let client = CefHostClient::spawn(Path::new(&exe), &root_cache, sock_path).await?;
+    *guard = Some(client.clone());
+    Ok(client)
+}
+
+pub fn set_profile_control_mode(
+    runtimes: &Arc<Mutex<HashMap<String, ProfileRuntime>>>,
+    events: &broadcast::Sender<ServiceEvent>,
+    profile_id: &str,
+    mode: ControlMode,
+    reason: Option<String>,
+) -> Result<(), FlowDockError> {
+    let cef_client = {
+        let mut map = runtimes.lock().unwrap();
+        let rt = map
+            .entry(profile_id.to_string())
+            .or_insert_with(|| ProfileRuntime::new(profile_id.to_string()));
+        rt.control_mode = mode;
+        rt.takeover_reason = if mode == ControlMode::AgentManaged {
+            None
+        } else {
+            reason.clone()
+        };
+        if mode != ControlMode::AgentManaged {
+            rt.parked = false;
+        }
+        match &rt.chrome {
+            Some(ActiveChrome::Cef { client, .. }) => Some(client.clone()),
+            _ => None,
+        }
+    };
+    if let Some(client) = cef_client {
+        let _ = client.set_control_mode(profile_id, mode, reason.as_deref());
+    }
+    let _ = events.send(ServiceEvent::SnapshotChanged);
+    Ok(())
 }
 
 pub async fn ensure_forwarder(
@@ -124,6 +196,7 @@ pub async fn ensure_forwarder(
     Ok(Some((fwd, port)))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn launch_chrome_for_profile(
     store: &Arc<Store>,
     runtimes: &Arc<Mutex<HashMap<String, ProfileRuntime>>>,
@@ -134,11 +207,32 @@ pub async fn launch_chrome_for_profile(
     start_url: &str,
     park_chrome: bool,
     chrome_override: Option<&str>,
+    browser_engine: BrowserEngine,
+    cef_host: Option<&Arc<tokio::sync::Mutex<Option<Arc<CefHostClient>>>>>,
 ) -> Result<(), FlowDockError> {
-    let install = locate_chrome(chrome_override);
-    let chrome_path = install
-        .path
-        .ok_or_else(|| FlowDockError::chrome("Google Chrome not found on this Mac"))?;
+    // Plain sign-in mode MUST use system Chrome without CDP flags so Google Sign-In
+    // is not rejected as an embedded/automated browser.
+    // In Auto mode, profiles that already signed in via Plain Chrome reuse system Chrome
+    // so they share the authenticated profile cookie store; otherwise prefer embedded CEF.
+    let use_cef = match browser_engine {
+        BrowserEngine::Cef => mode != ChromeMode::Plain && cef_host.is_some(),
+        BrowserEngine::Auto => {
+            mode == ChromeMode::Control
+                && profile.session.state != SessionState::SignedIn
+                && cef_host.is_some()
+                && locate_cef_browser(None).found
+        }
+        BrowserEngine::Chrome => false,
+    };
+
+    let chrome_path = if use_cef {
+        String::new()
+    } else {
+        let install = locate_chrome(chrome_override);
+        install
+            .path
+            .ok_or_else(|| FlowDockError::chrome("Google Chrome not found on this Mac"))?
+    };
 
     let secret_proxy = store.profile_proxy_secret(&profile.id)?;
     let now = chrono::Utc::now().timestamp_millis();
@@ -222,6 +316,141 @@ pub async fn launch_chrome_for_profile(
     .map_err(|e| FlowDockError::chrome(format!("Failed to prepare Chrome preferences: {e}")))?;
 
     let proxy_addr = forwarder_port.map(|p| format!("127.0.0.1:{p}"));
+
+    if use_cef {
+        let host_slot = cef_host.ok_or_else(|| {
+            FlowDockError::chrome("CEF host manager is unavailable in this context")
+        })?;
+        let data_dir = user_data_dir
+            .parent()
+            .and_then(Path::parent)
+            .unwrap_or(user_data_dir);
+        let client = match ensure_cef_host(host_slot, data_dir).await {
+            Ok(c) => c,
+            Err(err) => {
+                if let Some(f) = fwd {
+                    let _ = f.close().await;
+                }
+                let mut map = runtimes.lock().unwrap();
+                if let Some(rt) = map.get_mut(&profile.id) {
+                    rt.state = ChromeState::Error;
+                    rt.mode = None;
+                    rt.engine = None;
+                    rt.forwarder = None;
+                    rt.error = Some(err.to_string());
+                }
+                let _ = events.send(ServiceEvent::SnapshotChanged);
+                return Err(err);
+            }
+        };
+
+        let view_mode = if mode == ChromeMode::Plain || !park_chrome {
+            CefViewMode::Window
+        } else {
+            CefViewMode::Osr
+        };
+        // CEF requires every RequestContext cache_path to be a child of root_cache_path.
+        let cef_cache = data_dir.join("cef-root").join("profiles").join(&profile.id);
+        let accept_lang = identity.languages.as_ref().map(|l| l.join(","));
+        if let Err(err) = client
+            .create_browser(
+                &profile.id,
+                start_url,
+                1280,
+                840,
+                view_mode,
+                &cef_cache,
+                proxy_addr.as_deref(),
+                accept_lang.as_deref(),
+            )
+            .await
+        {
+            if let Some(f) = fwd {
+                let _ = f.close().await;
+            }
+            let mut map = runtimes.lock().unwrap();
+            if let Some(rt) = map.get_mut(&profile.id) {
+                rt.state = ChromeState::Error;
+                rt.mode = None;
+                rt.engine = None;
+                rt.forwarder = None;
+                rt.error = Some(err.to_string());
+            }
+            let _ = events.send(ServiceEvent::SnapshotChanged);
+            return Err(err);
+        }
+
+        let applied = AppliedNetwork {
+            timezone: identity.timezone.clone(),
+            languages: identity.languages.clone(),
+            at: now,
+            country_code: None,
+            machine_clock: None,
+            wanted_timezone: None,
+        };
+        {
+            let mut map = runtimes.lock().unwrap();
+            let rt = map
+                .entry(profile.id.clone())
+                .or_insert_with(|| ProfileRuntime::new(profile.id.clone()));
+            rt.state = ChromeState::Running;
+            rt.mode = Some(mode);
+            rt.engine = Some(BrowserEngine::Cef);
+            rt.control_mode = if mode == ChromeMode::Plain {
+                ControlMode::HumanTakeover
+            } else {
+                ControlMode::AgentManaged
+            };
+            rt.takeover_reason = if mode == ChromeMode::Plain {
+                Some("Interactive Sign-In".into())
+            } else {
+                None
+            };
+            rt.started_at = Some(now);
+            rt.last_used_at = now;
+            rt.parked = view_mode == CefViewMode::Osr;
+            rt.chrome = Some(ActiveChrome::Cef {
+                client: client.clone(),
+                view_mode,
+            });
+            rt.error = None;
+        }
+        store.touch_profile_opened(&profile.id, now)?;
+        store.set_network_applied(&profile.id, Some(&applied))?;
+        let _ = events.send(ServiceEvent::SnapshotChanged);
+
+        // Watch for CEF browser close notification to clean up runtime state.
+        let mut rx = client.subscribe();
+        let store_c = store.clone();
+        let runtimes_c = runtimes.clone();
+        let events_c = events.clone();
+        let pid = profile.id.clone();
+        let udir = user_data_dir.to_path_buf();
+        tokio::spawn(async move {
+            loop {
+                match rx.recv().await {
+                    Ok(flowdock_chrome::CefHostNotification::BrowserClosed { profile_id })
+                        if profile_id == pid =>
+                    {
+                        break;
+                    }
+                    Ok(flowdock_chrome::CefHostNotification::Navigated { profile_id, .. })
+                        if profile_id == pid =>
+                    {
+                        let _ = events_c.send(ServiceEvent::SnapshotChanged);
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    _ => {}
+                }
+            }
+            cleanup_after_exit(&store_c, &runtimes_c, &events_c, &pid, &udir, run_id).await;
+        });
+
+        return Ok(());
+    }
+
+    cleanup_stale_chrome_singleton(user_data_dir);
+
     let args = build_chrome_args(&ChromeLaunchSpec {
         user_data_dir: user_data_dir.to_path_buf(),
         proxy_server: proxy_addr,
@@ -230,7 +459,7 @@ pub async fn launch_chrome_for_profile(
         } else {
             start_url.to_string()
         },
-        window_size: if prefs_res.has_window_placement {
+        window_size: if prefs_res.has_window_placement && !(mode == ChromeMode::Control && park_chrome) {
             None
         } else {
             Some((1280, 840))
@@ -238,6 +467,7 @@ pub async fn launch_chrome_for_profile(
         lang: ui_locale,
         window_position: None,
         control: mode == ChromeMode::Control,
+        headless: mode == ChromeMode::Control && park_chrome,
         window_name: Some(profile.name.clone()),
     })
     .map_err(|e| FlowDockError::chrome(e.to_string()))?;
@@ -279,6 +509,9 @@ pub async fn launch_chrome_for_profile(
                 let _ = events.send(ServiceEvent::SnapshotChanged);
                 return Err(err);
             }
+            if park_chrome {
+                let _ = session.park().await;
+            }
 
             let exit_rx = session.exit_receiver();
             let sess_arc = Arc::new(tokio::sync::Mutex::new(session));
@@ -289,6 +522,9 @@ pub async fn launch_chrome_for_profile(
                     .or_insert_with(|| ProfileRuntime::new(profile.id.clone()));
                 rt.state = ChromeState::Running;
                 rt.mode = Some(ChromeMode::Control);
+                rt.engine = Some(BrowserEngine::Chrome);
+                rt.control_mode = ControlMode::AgentManaged;
+                rt.takeover_reason = None;
                 rt.started_at = Some(now);
                 rt.last_used_at = now;
                 rt.parked = park_chrome;
@@ -346,6 +582,9 @@ pub async fn launch_chrome_for_profile(
                     .or_insert_with(|| ProfileRuntime::new(profile.id.clone()));
                 rt.state = ChromeState::Running;
                 rt.mode = Some(ChromeMode::Plain);
+                rt.engine = Some(BrowserEngine::Chrome);
+                rt.control_mode = ControlMode::HumanTakeover;
+                rt.takeover_reason = Some("Plain Sign-In window".into());
                 rt.started_at = Some(now);
                 rt.last_used_at = now;
                 rt.parked = false;
@@ -393,6 +632,9 @@ async fn cleanup_after_exit(
             }
             rt.state = ChromeState::Stopped;
             rt.mode = None;
+            rt.engine = None;
+            rt.control_mode = ControlMode::AgentManaged;
+            rt.takeover_reason = None;
             rt.started_at = None;
             rt.chrome = None;
             rt.parked = false;
@@ -485,6 +727,9 @@ pub async fn stop_chrome_with_options(
             let mut guard = plain.lock().await;
             let _ = guard.stop(8000).await;
         }
+        Some(ActiveChrome::Cef { client, .. }) => {
+            let _ = client.close_browser(profile_id);
+        }
         None => {}
     }
     if let Some(f) = fwd {
@@ -495,6 +740,9 @@ pub async fn stop_chrome_with_options(
         if let Some(rt) = map.get_mut(profile_id) {
             rt.state = ChromeState::Stopped;
             rt.mode = None;
+            rt.engine = None;
+            rt.control_mode = ControlMode::AgentManaged;
+            rt.takeover_reason = None;
             rt.started_at = None;
             rt.parked = false;
             rt.last_frame = None;
@@ -512,6 +760,38 @@ pub async fn stop_chrome_with_options(
     Ok(())
 }
 
+/// Remove stale Chromium Singleton* lock files left behind by a previously killed
+/// Chrome process only when the PID recorded in SingletonLock is confirmed dead.
+fn cleanup_stale_chrome_singleton(user_data_dir: &Path) {
+    let lock_path = user_data_dir.join("SingletonLock");
+    let Ok(target) = std::fs::read_link(&lock_path) else {
+        return;
+    };
+    let Some(pid_str) = target.to_string_lossy().rsplit('-').next().map(str::to_string) else {
+        return;
+    };
+    let Ok(pid) = pid_str.parse::<u32>() else {
+        return;
+    };
+    if pid == 0 {
+        return;
+    }
+    #[cfg(unix)]
+    {
+        let alive = std::process::Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        if !alive {
+            let _ = std::fs::remove_file(&lock_path);
+            let _ = std::fs::remove_file(user_data_dir.join("SingletonSocket"));
+            let _ = std::fs::remove_file(user_data_dir.join("SingletonCookie"));
+        }
+    }
+}
+
 pub async fn refresh_profile_session(
     store: &Arc<Store>,
     runtimes: &Arc<Mutex<HashMap<String, ProfileRuntime>>>,
@@ -519,11 +799,12 @@ pub async fn refresh_profile_session(
     profile_id: &str,
     user_data_dir: &Path,
 ) -> Result<SessionState, FlowDockError> {
-    let active_control = {
+    let (active_control, active_cef) = {
         let map = runtimes.lock().unwrap();
         match map.get(profile_id).and_then(|r| r.chrome.as_ref()) {
-            Some(ActiveChrome::Control(sess)) => Some(sess.clone()),
-            _ => None,
+            Some(ActiveChrome::Control(sess)) => (Some(sess.clone()), None),
+            Some(ActiveChrome::Cef { client, .. }) => (None, Some(client.clone())),
+            _ => (None, None),
         }
     };
 
@@ -531,6 +812,9 @@ pub async fn refresh_profile_session(
     let state = if let Some(sess) = active_control {
         let guard = sess.lock().await;
         let cookies = guard.cookie_names().await?;
+        infer_session_from_cookies(Some(&cookies))
+    } else if let Some(client) = active_cef {
+        let cookies = client.cookie_names(profile_id).await?;
         infer_session_from_cookies(Some(&cookies))
     } else {
         let cookies = read_cookie_names(user_data_dir, now)?;
@@ -547,22 +831,42 @@ pub async fn capture_profile_frame(
     events: &broadcast::Sender<ServiceEvent>,
     profile_id: &str,
 ) -> Option<FrameSnapshot> {
-    let sess = {
+    let target = {
         let map = runtimes.lock().unwrap();
         match map.get(profile_id).and_then(|r| r.chrome.as_ref()) {
-            Some(ActiveChrome::Control(s)) => s.clone(),
-            _ => return None,
+            Some(ActiveChrome::Control(s)) => Some(ActiveChrome::Control(s.clone())),
+            Some(ActiveChrome::Cef { client, view_mode }) => Some(ActiveChrome::Cef {
+                client: client.clone(),
+                view_mode: *view_mode,
+            }),
+            _ => None,
         }
-    };
-    let guard = sess.lock().await;
-    let cap = guard.capture(1280, 80).await.ok().flatten()?;
-    let snap = FrameSnapshot {
-        profile_id: profile_id.to_string(),
-        tab_id: Some(cap.tab_id),
-        src: format!("data:image/jpeg;base64,{}", cap.data),
-        at: chrono::Utc::now().timestamp_millis(),
-        width: cap.width,
-        height: cap.height,
+    }?;
+    let snap = match target {
+        ActiveChrome::Control(sess) => {
+            let guard = sess.lock().await;
+            let cap = guard.capture(1280, 80).await.ok().flatten()?;
+            FrameSnapshot {
+                profile_id: profile_id.to_string(),
+                tab_id: Some(cap.tab_id),
+                src: format!("data:image/jpeg;base64,{}", cap.data),
+                at: chrono::Utc::now().timestamp_millis(),
+                width: cap.width,
+                height: cap.height,
+            }
+        }
+        ActiveChrome::Cef { client, .. } => {
+            let frame = client.capture_frame(profile_id, 75).await?;
+            FrameSnapshot {
+                profile_id: profile_id.to_string(),
+                tab_id: Some(format!("cef-{profile_id}")),
+                src: format!("data:image/jpeg;base64,{}", frame.jpeg_base64),
+                at: frame.at,
+                width: frame.width,
+                height: frame.height,
+            }
+        }
+        ActiveChrome::Plain(_) => return None,
     };
     {
         let mut map = runtimes.lock().unwrap();
@@ -579,13 +883,29 @@ pub async fn send_profile_input(
     profile_id: &str,
     input: &LiveInput,
 ) -> Result<(), FlowDockError> {
-    let sess = {
+    let target = {
         let map = runtimes.lock().unwrap();
         match map.get(profile_id).and_then(|r| r.chrome.as_ref()) {
-            Some(ActiveChrome::Control(s)) => s.clone(),
-            _ => return Err(FlowDockError::chrome("Profile does not have a controlled Chrome running")),
+            Some(ActiveChrome::Control(s)) => ActiveChrome::Control(s.clone()),
+            Some(ActiveChrome::Cef { client, view_mode }) => ActiveChrome::Cef {
+                client: client.clone(),
+                view_mode: *view_mode,
+            },
+            _ => {
+                return Err(FlowDockError::chrome(
+                    "Profile does not have an interactive browser running",
+                ))
+            }
         }
     };
-    let guard = sess.lock().await;
-    guard.input(input).await
+    match target {
+        ActiveChrome::Control(sess) => {
+            let guard = sess.lock().await;
+            guard.input(input).await
+        }
+        ActiveChrome::Cef { client, .. } => client.send_input(profile_id, input),
+        ActiveChrome::Plain(_) => Err(FlowDockError::chrome(
+            "Plain browser does not accept remote input forwarding",
+        )),
+    }
 }

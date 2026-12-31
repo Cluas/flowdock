@@ -895,7 +895,7 @@ dependencies = [
 
 [[package]]
 name = "flowdock-api"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -927,7 +927,7 @@ dependencies = [
 
 [[package]]
 name = "flowdock-chrome"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "flowdock-domain",
@@ -944,7 +944,7 @@ dependencies = [
 
 [[package]]
 name = "flowdock-domain"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "regex",
  "serde",
@@ -955,9 +955,10 @@ dependencies = [
 
 [[package]]
 name = "flowdock-flow"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
+ "base64 0.22.1",
  "bytes",
  "chrono",
  "flowdock-chrome",
@@ -985,7 +986,7 @@ dependencies = [
 
 [[package]]
 name = "flowdock-media"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "flowdock-domain",
@@ -1001,7 +1002,7 @@ dependencies = [
 
 [[package]]
 name = "flowdock-proxy"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -1023,7 +1024,7 @@ dependencies = [
 
 [[package]]
 name = "flowdock-service"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -1052,7 +1053,7 @@ dependencies = [
 
 [[package]]
 name = "flowdock-store"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aes-gcm",
  "chrono",
@@ -2077,7 +2078,7 @@ dependencies = [
 
 [[package]]
 name = "nsh-app-flowdock"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "flowdock-domain",
  "flowdock-service",

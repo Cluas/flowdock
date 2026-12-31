@@ -27,6 +27,24 @@ pub enum ChromeMode {
     Plain,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum BrowserEngine {
+    #[default]
+    Auto,
+    Cef,
+    Chrome,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ControlMode {
+    #[default]
+    AgentManaged,
+    HumanTakeover,
+    NeedsHuman,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionState {
@@ -55,6 +73,12 @@ pub struct ChromeView {
     pub parked: bool,
     #[serde(default)]
     pub resting: bool,
+    #[serde(default)]
+    pub engine: Option<BrowserEngine>,
+    #[serde(default)]
+    pub control_mode: ControlMode,
+    #[serde(default)]
+    pub takeover_reason: Option<String>,
 }
 
 impl Default for ChromeView {
@@ -67,6 +91,9 @@ impl Default for ChromeView {
             tabs: Vec::new(),
             parked: false,
             resting: false,
+            engine: None,
+            control_mode: ControlMode::AgentManaged,
+            takeover_reason: None,
         }
     }
 }

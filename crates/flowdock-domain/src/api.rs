@@ -5,7 +5,7 @@ use std::sync::LazyLock;
 use crate::character::Character;
 use crate::flow::Job;
 use crate::lightwait::WaitMode;
-use crate::profile::Profile;
+use crate::profile::{BrowserEngine, Profile};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -162,6 +162,8 @@ pub struct Settings {
     pub remote_mode: RemoteMode,
     pub remote_hostname: Option<String>,
     pub remote_port: u16,
+    #[serde(default)]
+    pub browser_engine: BrowserEngine,
 }
 
 impl Default for Settings {
@@ -190,11 +192,12 @@ impl Default for Settings {
             remote_mode: RemoteMode::Off,
             remote_hostname: None,
             remote_port: REMOTE_PORT_DEFAULT,
+            browser_engine: BrowserEngine::Auto,
         }
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ChromeEnvInfo {
     pub found: bool,
@@ -208,6 +211,8 @@ pub struct Environment {
     pub version: String,
     pub platform: String,
     pub chrome: ChromeEnvInfo,
+    #[serde(default)]
+    pub cef: ChromeEnvInfo,
     pub vault_available: bool,
     pub data_dir: String,
     pub library_dir: String,

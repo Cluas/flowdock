@@ -19,19 +19,19 @@ use crate::characters::{
     create_character, finish_character, insert_mention, rename_character, store_title_for,
     CharacterAct, CharacterBuild,
 };
-use crate::download::DownloadResult;
+use crate::download::{is_allowed_media_url, save_media_bytes, DownloadResult};
 use crate::lightwatch::{LightTemplateSink, LightWatch, WatchResult};
 use crate::protocol::{
     asb_full, credits_from, describe_flow_error, extract_media, is_asb_url, is_batch_execute,
     is_failed_status, is_media_ready, is_submit_rpc, merge_media, parse_batch_execute,
     public_error, rpc_ids_of, scene_id_from, signed_urls, MediaState, RpcFrame, SignedKind,
-    UPSCALE_RPC,
+    SignedUrls, STATUS_DONE, UPSCALE_RPC,
 };
 use crate::ui::{
     aspect_icon, menu_item_aspect, menu_item_price, menu_item_upscale, probe_expression,
     radio_by_duration, radio_by_icon, radio_by_label, ComposerState, Ctl, DialogButton,
-    DialogState, EditViewState, MenuItemState, PageState, PickerOption, PickerState, Query,
-    SettingsState,
+    DialogState, DomMediaItem, EditViewState, MenuItemState, PageState, PickerOption, PickerState,
+    Query, SettingsState,
 };
 
 pub const FLOW_ORIGIN: &str = "https://flow.google.com";
@@ -502,6 +502,11 @@ impl Default for DriverTimeouts {
     }
 }
 
+enum SubmitOutcome {
+    Classic(RpcFrame),
+    Ultra(Vec<MediaState>),
+}
+
 struct FeedEntry {
     frames: Vec<RpcFrame>,
     body: String,
@@ -523,8 +528,14 @@ pub struct FlowDriver {
     cancel_rx: Option<tokio::sync::watch::Receiver<bool>>,
     feed: Arc<Mutex<Vec<FeedEntry>>>,
     requested: Arc<Mutex<Vec<Vec<String>>>>,
+    webchannel_hits: Arc<Mutex<usize>>,
+    observed_signed: Arc<Mutex<HashMap<String, (FlowKind, String)>>>,
     credits: Arc<Mutex<Option<i64>>>,
 }
+
+static FLOW_SIGNED_MEDIA_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^https://flow-content\.google/(image|video)/([0-9a-f-]{36})\?").unwrap()
+});
 
 impl FlowDriver {
     #[allow(clippy::too_many_arguments)]
@@ -555,6 +566,8 @@ impl FlowDriver {
             cancel_rx: None,
             feed: Arc::new(Mutex::new(Vec::new())),
             requested: Arc::new(Mutex::new(Vec::new())),
+            webchannel_hits: Arc::new(Mutex::new(0)),
+            observed_signed: Arc::new(Mutex::new(HashMap::new())),
             credits: Arc::new(Mutex::new(None)),
         }
     }
@@ -621,6 +634,8 @@ impl FlowDriver {
 
         let mut req_rx = self.tab.subscribe_requests();
         let requested = self.requested.clone();
+        let webchannel_hits = self.webchannel_hits.clone();
+        let observed_signed = self.observed_signed.clone();
         let req_task = tokio::spawn(async move {
             loop {
                 match req_rx.recv().await {
@@ -630,6 +645,18 @@ impl FlowDriver {
                                 .lock()
                                 .expect("requested poisoned")
                                 .push(rpc_ids_of(&url));
+                        } else if url.contains("streamCreationAgentChat/channel") {
+                            *webchannel_hits.lock().expect("webchannel_hits poisoned") += 1;
+                        } else if let Some(cap) = FLOW_SIGNED_MEDIA_RE.captures(&url) {
+                            let kind = if &cap[1] == "video" {
+                                FlowKind::Video
+                            } else {
+                                FlowKind::Image
+                            };
+                            observed_signed
+                                .lock()
+                                .expect("observed_signed poisoned")
+                                .insert(cap[2].to_string(), (kind, url));
                         }
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
@@ -673,7 +700,6 @@ impl FlowDriver {
 
         let res = async {
             let _ = self.tab.activate().await;
-            let _ = self.tab.ensure_window_shown().await;
             self.hooks.stage(JobStage::Opening, None);
             self.check_cancelled()?;
 
@@ -749,22 +775,29 @@ impl FlowDriver {
             .await?;
         let deadline = tokio::time::Instant::now() + Duration::from_millis(self.timeouts.open_ms);
         loop {
-            let s: PageState = self.probe(&Query::Page).await?;
-            self.assert_account(&s)?;
-            if s.composer
-                .as_ref()
-                .is_some_and(|c| c.textbox.is_some() && c.trigger.is_some())
-                && PROJECT_IN_URL_RE.is_match(&s.url)
-            {
-                let got = PROJECT_IN_URL_RE
-                    .captures(&s.url)
-                    .map(|c| c[1].to_string());
-                return Ok(got.filter(|g| g == id));
-            }
-            if (s.home || s.new_project.is_some())
-                && s.composer.as_ref().is_none_or(|c| c.textbox.is_none())
-            {
-                return Ok(None);
+            self.check_cancelled()?;
+            if let Ok(s) = self.probe::<PageState>(&Query::Page).await {
+                self.assert_account(&s)?;
+                if s.composer
+                    .as_ref()
+                    .is_some_and(|c| {
+                        c.textbox.is_some()
+                            && (c.trigger.is_some()
+                                || c.agent.is_some()
+                                || c.agent_settings.is_some())
+                    })
+                    && PROJECT_IN_URL_RE.is_match(&s.url)
+                {
+                    let got = PROJECT_IN_URL_RE
+                        .captures(&s.url)
+                        .map(|c| c[1].to_string());
+                    return Ok(got.filter(|g| g == id));
+                }
+                if (s.home || s.new_project.is_some())
+                    && s.composer.as_ref().is_none_or(|c| c.textbox.is_none())
+                {
+                    return Ok(None);
+                }
             }
             if tokio::time::Instant::now() > deadline {
                 return Err(FlowError::new(
@@ -778,17 +811,24 @@ impl FlowDriver {
     }
 
     async fn create_project(&self, title: &str, is_store: bool) -> Result<String, FlowError> {
-        self.tab
-            .navigate(&format!("{FLOW_ORIGIN}/"), flowdock_chrome::NAV_REPLY_MS)
-            .await?;
+        let is_home_page = |s: &PageState| {
+            (s.home || s.new_project.is_some())
+                && s.composer.as_ref().is_none_or(|c| c.textbox.is_none())
+        };
+        let current = self.probe::<PageState>(&Query::Page).await.ok();
+        if !current.as_ref().is_some_and(is_home_page) {
+            self.tab
+                .navigate(&format!("{FLOW_ORIGIN}/"), flowdock_chrome::NAV_REPLY_MS)
+                .await?;
+        }
         let deadline = tokio::time::Instant::now() + Duration::from_millis(self.timeouts.open_ms);
         let home = loop {
-            let s: PageState = self.probe(&Query::Page).await?;
-            self.assert_account(&s)?;
-            let is_home = (s.home || s.new_project.is_some())
-                && s.composer.as_ref().is_none_or(|c| c.textbox.is_none());
-            if is_home && (s.new_project.is_some() || s.projects_tab.is_some()) {
-                break s;
+            self.check_cancelled()?;
+            if let Ok(s) = self.probe::<PageState>(&Query::Page).await {
+                self.assert_account(&s)?;
+                if is_home_page(&s) && (s.new_project.is_some() || s.projects_tab.is_some()) {
+                    break s;
+                }
             }
             if tokio::time::Instant::now() > deadline {
                 return Err(FlowError::ui_changed("New project button not visible"));
@@ -799,10 +839,46 @@ impl FlowDriver {
         if home.new_project.is_none() {
             if let Some(tab_btn) = &home.projects_tab {
                 if !tab_btn.checked {
-                    self.click_ctl(tab_btn, 700).await?;
+                    if !tab_btn.in_view {
+                        let _ = self
+                            .tab
+                            .evaluate(
+                                "(() => { const b = [...document.querySelectorAll('button.home-tab-pill[role=tab]')].find((e) => (e.textContent || '').includes('grid_view') || [...e.querySelectorAll('*')].some((c) => (c.textContent || '').trim() === 'grid_view')); if (b) b.scrollIntoView({ block: 'center' }); })()",
+                            )
+                            .await;
+                        tokio::time::sleep(Duration::from_millis(300)).await;
+                        if let Ok(refreshed) = self.probe::<PageState>(&Query::Page).await
+                            && let Some(fresh_tab) = refreshed.projects_tab
+                            && !fresh_tab.checked
+                        {
+                            self.click_ctl(&fresh_tab, 700).await?;
+                        }
+                    } else {
+                        self.click_ctl(tab_btn, 700).await?;
+                    }
                 }
             }
         }
+        let tile_deadline =
+            tokio::time::Instant::now() + Duration::from_millis(self.timeouts.ui_ms * 2);
+        loop {
+            self.check_cancelled()?;
+            let candidate: Option<Ctl> = self
+                .probe::<Option<Ctl>>(&Query::NewProject)
+                .await
+                .ok()
+                .flatten()
+                .filter(|b| b.in_view && !b.disabled);
+            if candidate.is_some() {
+                break;
+            }
+            if tokio::time::Instant::now() > tile_deadline {
+                return Err(FlowError::ui_changed("New project button missing"));
+            }
+            tokio::time::sleep(Duration::from_millis(400)).await;
+        }
+        // The tile was scrolled into view: wait for layout to settle and re-read its coordinates.
+        tokio::time::sleep(Duration::from_millis(400)).await;
         let tile: Ctl = self
             .probe::<Option<Ctl>>(&Query::NewProject)
             .await?
@@ -812,13 +888,43 @@ impl FlowDriver {
 
         let page_deadline =
             tokio::time::Instant::now() + Duration::from_millis(self.timeouts.page_ms);
+        let mut redirected_from_chat = false;
         let pid = loop {
-            let s: PageState = self.probe(&Query::Page).await?;
-            if let Some(cap) = PROJECT_IN_URL_RE.captures(&s.url) {
-                if s.composer.as_ref().is_some_and(|c| {
-                    c.textbox.is_some() && (c.trigger.is_some() || c.agent.is_some())
-                }) {
-                    break cap[1].to_string();
+            self.check_cancelled()?;
+            if let Ok(dlg) = self.probe::<DialogState>(&Query::Dialog).await
+                && dlg.open
+                && (dlg.text.contains("Get started") || dlg.text.contains("more powerful Flow"))
+            {
+                if let Some(btn) = dlg
+                    .buttons
+                    .iter()
+                    .find(|b| b.ctl.text.contains("Get started") || b.primary)
+                {
+                    let _ = self.click_ctl(&btn.ctl, 500).await;
+                } else {
+                    let _ = self.tab.key("Escape", 0).await;
+                }
+            }
+            if let Ok(s) = self.probe::<PageState>(&Query::Page).await {
+                if let Some(cap) = PROJECT_IN_URL_RE.captures(&s.url) {
+                    let found_id = cap[1].to_string();
+                    if s.url.contains("/chat/") && !redirected_from_chat {
+                        redirected_from_chat = true;
+                        let _ = self
+                            .tab
+                            .navigate(&project_url(&found_id), flowdock_chrome::NAV_REPLY_MS)
+                            .await;
+                        tokio::time::sleep(Duration::from_millis(500)).await;
+                        continue;
+                    }
+                    if s.composer.as_ref().is_some_and(|c| {
+                        c.textbox.is_some()
+                            && (c.trigger.is_some()
+                                || c.agent.is_some()
+                                || c.agent_settings.is_some())
+                    }) {
+                        break found_id;
+                    }
                 }
             }
             if tokio::time::Instant::now() > page_deadline {
@@ -1032,6 +1138,19 @@ impl FlowDriver {
         })?;
 
         let _ = self.tab.key("Escape", 0).await;
+        if let Ok(dlg) = self.probe::<DialogState>(&Query::Dialog).await
+            && dlg.open
+            && (dlg.text.contains("Get started") || dlg.text.contains("more powerful Flow"))
+        {
+            if let Some(btn) = dlg
+                .buttons
+                .iter()
+                .find(|b| b.ctl.text.contains("Get started") || b.primary)
+            {
+                let _ = self.click_ctl(&btn.ctl, 500).await;
+            }
+            let _ = self.tab.key("Escape", 0).await;
+        }
         let mut c = self.composer(false).await?;
         if let Some(clear) = &c.clear {
             self.click_ctl(clear, 450).await?;
@@ -1043,6 +1162,53 @@ impl FlowDriver {
             if c.agent.is_some() {
                 return Err(FlowError::ui_changed("could not turn off agent mode"));
             }
+        }
+        // Flow Ultra (Dec 2026 redesigned experience): projects open in Agent/Chat mode
+        // with `.agent-settings-button` and require `/image`, `/video`, or `/animate`
+        // slash command to activate direct prompting and reveal `.settings-trigger-button`.
+        if c.agent_settings.is_some() || c.direct_command_remove.is_some() || c.trigger.is_none() {
+            if let Some(rm) = &c.direct_command_remove {
+                self.click_ctl(rm, 400).await?;
+                c = self.composer(false).await?;
+            }
+            let slash_cmd = match spec.mode {
+                JobMode::Image => "/image",
+                JobMode::VideoFrames => "/animate",
+                _ => "/video",
+            };
+            let tb = c
+                .textbox
+                .as_ref()
+                .ok_or_else(|| FlowError::ui_changed("composer textbox missing"))?;
+            self.click_ctl(tb, 250).await?;
+            if !c.text.is_empty() {
+                #[cfg(target_os = "macos")]
+                const SELECT_ALL_MOD: u8 = modifiers::META;
+                #[cfg(not(target_os = "macos"))]
+                const SELECT_ALL_MOD: u8 = modifiers::CTRL;
+                self.tab.key("a", SELECT_ALL_MOD).await?;
+                self.tab.key("Backspace", 0).await?;
+            }
+            self.tab.insert_text("/").await?;
+            let cmd_deadline = tokio::time::Instant::now() + Duration::from_secs(6);
+            let opt = loop {
+                self.check_cancelled()?;
+                if let Ok(Some(btn)) = self
+                    .probe::<Option<Ctl>>(&Query::DirectCommand {
+                        command: slash_cmd.to_string(),
+                    })
+                    .await
+                {
+                    break btn;
+                }
+                if tokio::time::Instant::now() > cmd_deadline {
+                    return Err(FlowError::ui_changed(&format!(
+                        "direct prompting option '{slash_cmd}' not found"
+                    )));
+                }
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            };
+            self.click_ctl(&opt, 600).await?;
         }
 
         self.hooks.stage(JobStage::Settings, None);
@@ -1089,13 +1255,18 @@ impl FlowDriver {
         let c = self.composer(true).await?;
         self.click_ctl(c.trigger.as_ref().unwrap(), 600).await?;
 
+        let st_initial: SettingsState = self.probe(&Query::Settings).await?;
         let kind_icon = if kind_of(spec.mode) == FlowKind::Image {
             "image"
         } else {
             "videocam"
         };
-        self.pick_radio(|s| radio_by_icon(s, kind_icon), "media kind", None)
-            .await?;
+        // Classic Flow exposes Image/Video toggle radios inside the settings popover;
+        // Flow Ultra selects media kind up front via `/image`, `/video`, `/animate`.
+        if radio_by_icon(&st_initial, kind_icon).is_some() {
+            self.pick_radio(|s| radio_by_icon(s, kind_icon), "media kind", None)
+                .await?;
+        }
 
         if kind_of(spec.mode) == FlowKind::Video {
             let mode_icon = if spec.mode == JobMode::VideoIngredients {
@@ -1103,8 +1274,10 @@ impl FlowDriver {
             } else {
                 "crop_free"
             };
-            self.pick_radio(|s| radio_by_icon(s, mode_icon), "video mode", None)
-                .await?;
+            if radio_by_icon(&st_initial, mode_icon).is_some() {
+                self.pick_radio(|s| radio_by_icon(s, mode_icon), "video mode", None)
+                    .await?;
+            }
             self.pick_aspect(&spec.aspect).await?;
         }
 
@@ -1427,41 +1600,71 @@ impl FlowDriver {
             .filter(|b| !b.disabled)
             .ok_or_else(|| FlowError::ui_changed("generate button disabled"))?;
         self.check_cancelled()?;
+
+        // Snapshot existing project media IDs before clicking Generate so Flow Ultra's
+        // WebChannel path can reliably identify newly created outputs.
+        let mut before_media: HashSet<String> = self
+            .probe::<Vec<DomMediaItem>>(&Query::Media)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|m| m.media_id)
+            .collect();
+        for id in self
+            .observed_signed
+            .lock()
+            .expect("observed_signed poisoned")
+            .keys()
+        {
+            before_media.insert(id.clone());
+        }
+
         let feed_mark = self.feed.lock().expect("feed poisoned").len();
         let req_mark = self.requested.lock().expect("requested poisoned").len();
+        let wc_mark = *self.webchannel_hits.lock().expect("webchannel_hits poisoned");
         self.hooks.pressing(price);
         self.click_ctl(&gen_btn, 200).await?;
 
-        let frame = self.await_submit(feed_mark, req_mark).await?;
-        let media: Vec<MediaState> = extract_media(&frame.data)
-            .into_iter()
-            .filter(|m| m.item_id.is_some())
-            .collect();
-        if media.is_empty() {
-            return Err(FlowError::new(
-                "Flow accepted submission without returning media IDs — check Flow before retrying",
-                FailureKind::Uncertain,
-                "no_media",
-            ));
-        }
-
-        let scene_id = if self.job.spec.mode == JobMode::VideoExtend {
-            let page_url = self
-                .probe::<PageState>(&Query::Page)
-                .await
-                .map(|s| s.url)
-                .unwrap_or_default();
-            scene_id_from(&frame.data, &media[0].media_id)
-                .or_else(|| SCENE_IN_URL_RE.captures(&page_url).map(|c| c[1].to_string()))
-                .or_else(|| {
-                    self.job
-                        .spec
-                        .source
-                        .as_ref()
-                        .and_then(|s| s.scene_id.clone())
-                })
-        } else {
-            None
+        let (media, scene_id, credits_after) = match self
+            .await_submit_or_ultra(pid, feed_mark, req_mark, wc_mark, &before_media)
+            .await?
+        {
+            SubmitOutcome::Classic(frame) => {
+                let media: Vec<MediaState> = extract_media(&frame.data)
+                    .into_iter()
+                    .filter(|m| m.item_id.is_some())
+                    .collect();
+                if media.is_empty() {
+                    return Err(FlowError::new(
+                        "Flow accepted submission without returning media IDs — check Flow before retrying",
+                        FailureKind::Uncertain,
+                        "no_media",
+                    ));
+                }
+                let scene_id = if self.job.spec.mode == JobMode::VideoExtend {
+                    let page_url = self
+                        .probe::<PageState>(&Query::Page)
+                        .await
+                        .map(|s| s.url)
+                        .unwrap_or_default();
+                    scene_id_from(&frame.data, &media[0].media_id)
+                        .or_else(|| SCENE_IN_URL_RE.captures(&page_url).map(|c| c[1].to_string()))
+                        .or_else(|| {
+                            self.job
+                                .spec
+                                .source
+                                .as_ref()
+                                .and_then(|s| s.scene_id.clone())
+                        })
+                } else {
+                    None
+                };
+                (media, scene_id, credits_from(&frame))
+            }
+            SubmitOutcome::Ultra(media) => {
+                let credits = *self.credits.lock().expect("credits poisoned");
+                (media, None, credits)
+            }
         };
 
         let refs = FlowRefs {
@@ -1475,7 +1678,7 @@ impl FlowDriver {
                 .collect(),
             scene_id,
         };
-        self.hooks.submitted(&refs, credits_from(&frame));
+        self.hooks.submitted(&refs, credits_after);
         let known = media
             .into_iter()
             .map(|m| (m.media_id.clone(), m))
@@ -1483,7 +1686,14 @@ impl FlowDriver {
         Ok((refs, known))
     }
 
-    async fn await_submit(&self, feed_mark: usize, req_mark: usize) -> Result<RpcFrame, FlowError> {
+    async fn await_submit_or_ultra(
+        &self,
+        pid: &str,
+        feed_mark: usize,
+        req_mark: usize,
+        wc_mark: usize,
+        before_media: &HashSet<String>,
+    ) -> Result<SubmitOutcome, FlowError> {
         let deadline = tokio::time::Instant::now() + Duration::from_millis(self.timeouts.submit_ms);
         loop {
             self.check_cancelled()?;
@@ -1507,9 +1717,17 @@ impl FlowDriver {
                         if let Some(err_code) = f.error {
                             return Err(self.submit_error(err_code));
                         }
-                        return Ok(f.clone());
+                        return Ok(SubmitOutcome::Classic(f.clone()));
                     }
                 }
+            }
+
+            // Flow Ultra (Dec 2026) submits direct `/image` and `/video` generations over
+            // `streamCreationAgentChat/channel` WebChannel instead of `batchexecute` RPCs.
+            let wc_now = *self.webchannel_hits.lock().expect("webchannel_hits poisoned");
+            if wc_now > wc_mark {
+                let media = self.wait_ultra_outputs(pid, before_media).await?;
+                return Ok(SubmitOutcome::Ultra(media));
             }
 
             if let Ok(s) = self.probe::<PageState>(&Query::Page).await {
@@ -1538,6 +1756,282 @@ impl FlowDriver {
                 ));
             }
             tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    }
+
+    async fn wait_ultra_outputs(
+        &self,
+        pid: &str,
+        before_media: &HashSet<String>,
+    ) -> Result<Vec<MediaState>, FlowError> {
+        self.hooks.stage(JobStage::Generating, None);
+        let kind = kind_of(self.job.spec.mode);
+        let want = self.job.spec.count.max(1) as usize;
+        let limit = tokio::time::Instant::now()
+            + Duration::from_millis(if kind == FlowKind::Image {
+                self.timeouts.image_ms
+            } else {
+                self.timeouts.video_ms
+            });
+
+        let mut collected: HashMap<String, MediaState> = HashMap::new();
+        let mut first_found_at: Option<tokio::time::Instant> = None;
+        let mut probed_video_tiles: HashSet<String> = HashSet::new();
+
+        loop {
+            self.check_cancelled()?;
+
+            // 1. Check signed URLs observed directly from network traffic
+            {
+                let signed = self
+                    .observed_signed
+                    .lock()
+                    .expect("observed_signed poisoned");
+                for (mid, (skind, url)) in signed.iter() {
+                    if before_media.contains(mid) || *skind != kind || collected.contains_key(mid) {
+                        continue;
+                    }
+                    let mut urls = SignedUrls::default();
+                    urls.set_kind(
+                        if kind == FlowKind::Video {
+                            SignedKind::Video
+                        } else {
+                            SignedKind::Image
+                        },
+                        url.clone(),
+                    );
+                    collected.insert(
+                        mid.clone(),
+                        MediaState {
+                            media_id: mid.clone(),
+                            item_id: Some(mid.clone()),
+                            project_id: Some(pid.to_string()),
+                            status: Some(STATUS_DONE),
+                            status_inferred: true,
+                            bytes: None,
+                            urls,
+                        },
+                    );
+                    if first_found_at.is_none() {
+                        first_found_at = Some(tokio::time::Instant::now());
+                    }
+                }
+            }
+
+            // 2. Check newly rendered media tiles in the project DOM
+            let mut saw_new_failed_tile: Option<String> = None;
+            if let Ok(items) = self.probe::<Vec<DomMediaItem>>(&Query::Media).await {
+                for item in items {
+                    if before_media.contains(&item.media_id)
+                        || collected.contains_key(&item.media_id)
+                    {
+                        continue;
+                    }
+                    if item.kind == "failed" {
+                        saw_new_failed_tile = Some(item.url);
+                        continue;
+                    }
+                    if kind == FlowKind::Image && item.kind == "image" && item.ready {
+                        let dl_url = if item.url.starts_with("https://flow.google.com/asb/") {
+                            item.url.clone()
+                        } else if is_asb_url(&item.url) {
+                            asb_full(&item.url, SignedKind::Image)
+                        } else {
+                            item.url.clone()
+                        };
+                        let mut urls = SignedUrls::default();
+                        urls.set_kind(SignedKind::Image, dl_url);
+                        collected.insert(
+                            item.media_id.clone(),
+                            MediaState {
+                                media_id: item.media_id.clone(),
+                                item_id: Some(item.media_id.clone()),
+                                project_id: Some(pid.to_string()),
+                                status: Some(STATUS_DONE),
+                                status_inferred: true,
+                                bytes: None,
+                                urls,
+                            },
+                        );
+                        if first_found_at.is_none() {
+                            first_found_at = Some(tokio::time::Instant::now());
+                        }
+                    } else if kind == FlowKind::Video {
+                        if item.kind == "video" && !item.url.is_empty() {
+                            let dl_url = if is_asb_url(&item.url) {
+                                asb_full(&item.url, SignedKind::Video)
+                            } else {
+                                item.url.clone()
+                            };
+                            let mut urls = SignedUrls::default();
+                            urls.set_kind(SignedKind::Video, dl_url);
+                            collected.insert(
+                                item.media_id.clone(),
+                                MediaState {
+                                    media_id: item.media_id.clone(),
+                                    item_id: Some(item.media_id.clone()),
+                                    project_id: Some(pid.to_string()),
+                                    status: Some(STATUS_DONE),
+                                    status_inferred: true,
+                                    bytes: None,
+                                    urls,
+                                },
+                            );
+                            if first_found_at.is_none() {
+                                first_found_at = Some(tokio::time::Instant::now());
+                            }
+                        } else if (item.kind == "video_tile" || item.kind == "image")
+                            && item.ready
+                            && !probed_video_tiles.contains(&item.media_id)
+                        {
+                            // Flow Ultra renders a completed video tile as `<flow-video-tile>` with a thumbnail `<img>`.
+                            // Click the tile (or navigate to `/edit/<id>`) to mount `<video src="https://flow-content.google/video/...">`.
+                            probed_video_tiles.insert(item.media_id.clone());
+                            if item.kind == "video_tile"
+                                && let (Some(tx), Some(ty)) = (item.x, item.y)
+                            {
+                                let _ = self.tab.click(tx, ty).await;
+                            } else {
+                                let _ = self
+                                    .tab
+                                    .navigate(
+                                        &edit_url(pid, &item.media_id),
+                                        flowdock_chrome::NAV_REPLY_MS,
+                                    )
+                                    .await;
+                            }
+                            let resolve_deadline =
+                                tokio::time::Instant::now() + Duration::from_secs(18);
+                            let mut resolved: Option<(String, String)> = None;
+                            while tokio::time::Instant::now() < resolve_deadline {
+                                self.check_cancelled()?;
+                                if let Ok(edit_items) =
+                                    self.probe::<Vec<DomMediaItem>>(&Query::Media).await
+                                    && let Some(v) = edit_items
+                                        .into_iter()
+                                        .find(|m| m.kind == "video" && !m.url.is_empty())
+                                {
+                                    let real_id = FLOW_SIGNED_MEDIA_RE
+                                        .captures(&v.url)
+                                        .map(|c| c[2].to_string())
+                                        .unwrap_or_else(|| v.media_id.clone());
+                                    let dl_u = if v.url.starts_with("https://flow.google.com/asb/") {
+                                        v.url
+                                    } else if is_asb_url(&v.url) {
+                                        asb_full(&v.url, SignedKind::Video)
+                                    } else {
+                                        v.url
+                                    };
+                                    resolved = Some((real_id, dl_u));
+                                    break;
+                                }
+                                if let Some((mid, u)) = self
+                                    .observed_signed
+                                    .lock()
+                                    .expect("observed_signed poisoned")
+                                    .iter()
+                                    .find(|(k, (fk, _))| {
+                                        *fk == FlowKind::Video && !before_media.contains(*k)
+                                    })
+                                    .map(|(k, (_, u))| (k.clone(), u.clone()))
+                                {
+                                    resolved = Some((mid, u));
+                                    break;
+                                }
+                                tokio::time::sleep(Duration::from_millis(500)).await;
+                            }
+                            if let Some((real_mid, u)) = resolved {
+                                let edit_item_id = self
+                                    .probe::<PageState>(&Query::Page)
+                                    .await
+                                    .ok()
+                                    .and_then(|p| {
+                                        p.url
+                                            .rsplit("/edit/")
+                                            .next()
+                                            .filter(|s| s.len() >= 36)
+                                            .map(|s| s[..36].to_string())
+                                    })
+                                    .unwrap_or_else(|| real_mid.clone());
+                                let mut urls = SignedUrls::default();
+                                urls.set_kind(SignedKind::Video, u);
+                                collected.insert(
+                                    real_mid.clone(),
+                                    MediaState {
+                                        media_id: real_mid,
+                                        item_id: Some(edit_item_id),
+                                        project_id: Some(pid.to_string()),
+                                        status: Some(STATUS_DONE),
+                                        status_inferred: true,
+                                        bytes: None,
+                                        urls,
+                                    },
+                                );
+                                if first_found_at.is_none() {
+                                    first_found_at = Some(tokio::time::Instant::now());
+                                }
+                            }
+                            let _ = self
+                                .tab
+                                .navigate(&project_url(pid), flowdock_chrome::NAV_REPLY_MS)
+                                .await;
+                        }
+                    }
+                }
+            }
+
+            if collected.len() >= want {
+                return Ok(collected.into_values().collect());
+            }
+            if let Some(t0) = first_found_at
+                && t0.elapsed() > Duration::from_secs(6)
+                && !collected.is_empty()
+            {
+                return Ok(collected.into_values().collect());
+            }
+            if let Some(reason) = saw_new_failed_tile
+                && collected.is_empty()
+            {
+                return Err(FlowError::new(
+                    format!("Google Flow generation failed: {reason}"),
+                    FailureKind::Transient,
+                    "flow_tile_failed",
+                ));
+            }
+
+            if let Ok(s) = self.probe::<PageState>(&Query::Page).await {
+                self.assert_account(&s)?;
+                if let Some(snack) = &s.snack {
+                    let low = snack.to_lowercase();
+                    if low.contains("policy")
+                        || low.contains("violat")
+                        || low.contains("unsafe")
+                        || low.contains("blocked")
+                    {
+                        return Err(FlowError::new(
+                            format!("Flow rejected generation: {snack}"),
+                            FailureKind::Content,
+                            "content_policy",
+                        ));
+                    }
+                    if low.contains("credit") || low.contains("quota") || low.contains("limit") {
+                        return Err(FlowError::new(
+                            format!("Flow quota/credit limit: {snack}"),
+                            FailureKind::Quota,
+                            "quota",
+                        ));
+                    }
+                }
+            }
+
+            if tokio::time::Instant::now() > limit {
+                return Err(FlowError::new(
+                    "Timed out waiting for Flow Ultra generation output",
+                    FailureKind::Transient,
+                    "generate_timeout",
+                ));
+            }
+            tokio::time::sleep(Duration::from_millis(1200)).await;
         }
     }
 
@@ -1621,6 +2115,16 @@ impl FlowDriver {
             {
                 return Ok(());
             }
+            if resumed && last_news.elapsed() > Duration::from_secs(6) {
+                if let Ok(p) = self.probe::<PageState>(&Query::Page).await
+                    && p.composer
+                        .as_ref()
+                        .is_some_and(|c| c.agent_settings.is_some())
+                    && refs.outputs.iter().all(|o| o.item_id.is_some())
+                {
+                    return Ok(());
+                }
+            }
             if resumed && last_news.elapsed() > Duration::from_secs(45) {
                 return Ok(());
             }
@@ -1673,7 +2177,9 @@ impl FlowDriver {
                     .await
                 {
                     if let Some(u) = map.get(&out.media_id).and_then(Value::as_str) {
-                        url = Some(if is_asb_url(u) {
+                        url = Some(if u.starts_with("https://flow.google.com/asb/") {
+                            u.to_string()
+                        } else if is_asb_url(u) {
                             asb_full(u, SignedKind::Image)
                         } else {
                             u.to_string()
@@ -1706,16 +2212,49 @@ impl FlowDriver {
             };
 
             let dest = self.hooks.dest_base(idx as u32);
-            let result = match self.hooks.download(&download_url, &dest).await {
-                Ok(r) => r,
-                Err(e) => {
-                    if let Some(light_mutex) = &self.light {
-                        let light = light_mutex.lock().await;
-                        if light.tracking() != TrackingMode::Browser {
-                            if let Some(fresh) = light.refresh_url(&out.media_id, kind).await {
-                                if fresh != download_url {
-                                    download_url = fresh;
-                                    self.hooks.download(&download_url, &dest).await?
+            let result = if download_url.starts_with("https://flow.google.com/asb/")
+                && !self.tab.is_closed()
+            {
+                self.download_via_tab(&download_url, &dest).await?
+            } else {
+                match self.hooks.download(&download_url, &dest).await {
+                    Ok(r) => r,
+                    Err(e) => {
+                        let mut recovered: Option<DownloadResult> = None;
+                        if !self.tab.is_closed() {
+                            if is_allowed_media_url(&download_url) {
+                                recovered = self.download_via_tab(&download_url, &dest).await.ok();
+                            }
+                            if recovered.is_none()
+                                && kind == FlowKind::Image
+                                && let Ok(Value::Object(map)) = self
+                                    .tab
+                                    .evaluate(&probe_expression(&Query::Images))
+                                    .await
+                                && let Some(dom_url) =
+                                    map.get(&out.media_id).and_then(Value::as_str)
+                            {
+                                recovered = self.download_via_tab(dom_url, &dest).await.ok();
+                            }
+                        }
+                        if let Some(r) = recovered {
+                            r
+                        } else if let Some(light_mutex) = &self.light {
+                            let light = light_mutex.lock().await;
+                            if light.tracking() != TrackingMode::Browser {
+                                if let Some(fresh) = light.refresh_url(&out.media_id, kind).await {
+                                    if fresh != download_url {
+                                        download_url = fresh;
+                                        self.hooks.download(&download_url, &dest).await?
+                                    } else if light.tracking() == TrackingMode::Closed {
+                                        return Err(FlowError::new(
+                                            "Download failed while Chrome closed — resuming in Flow tab",
+                                            FailureKind::Transient,
+                                            "light_recover",
+                                        ));
+                                    } else {
+                                        return Err(e);
+                                    }
                                 } else if light.tracking() == TrackingMode::Closed {
                                     return Err(FlowError::new(
                                         "Download failed while Chrome closed — resuming in Flow tab",
@@ -1725,20 +2264,12 @@ impl FlowDriver {
                                 } else {
                                     return Err(e);
                                 }
-                            } else if light.tracking() == TrackingMode::Closed {
-                                return Err(FlowError::new(
-                                    "Download failed while Chrome closed — resuming in Flow tab",
-                                    FailureKind::Transient,
-                                    "light_recover",
-                                ));
                             } else {
                                 return Err(e);
                             }
                         } else {
                             return Err(e);
                         }
-                    } else {
-                        return Err(e);
                     }
                 }
             };
@@ -1796,6 +2327,39 @@ impl FlowDriver {
                             }
                         }
                     }
+                }
+            }
+            if let Some((_, u)) = self
+                .observed_signed
+                .lock()
+                .expect("observed_signed poisoned")
+                .get(media_id)
+                .filter(|(k, _)| *k == kind)
+            {
+                return Ok(u.clone());
+            }
+            if let Ok(dom_items) = self.probe::<Vec<DomMediaItem>>(&Query::Media).await {
+                if kind == FlowKind::Video {
+                    if let Some(v) = dom_items.iter().find(|m| {
+                        m.kind == "video"
+                            && !m.url.is_empty()
+                            && (m.media_id == media_id || m.url.contains(media_id))
+                    }) {
+                        return Ok(v.url.clone());
+                    }
+                    if let Some(v) = dom_items
+                        .iter()
+                        .find(|m| m.kind == "video" && !m.url.is_empty())
+                    {
+                        return Ok(v.url.clone());
+                    }
+                } else if let Some(img) = dom_items.iter().find(|m| {
+                    m.kind == "image"
+                        && m.ready
+                        && !m.url.is_empty()
+                        && (m.media_id == media_id || m.url.contains(media_id))
+                }) {
+                    return Ok(img.url.clone());
                 }
             }
             if tokio::time::Instant::now() > deadline {
@@ -1972,6 +2536,53 @@ impl FlowDriver {
 
         let _ = self.tab.set_downloads("default").await;
         res
+    }
+
+    async fn download_via_tab(
+        &self,
+        url: &str,
+        dest_base: &std::path::Path,
+    ) -> Result<DownloadResult, FlowError> {
+        use base64::Engine as _;
+        if !is_allowed_media_url(url) {
+            return Err(FlowError::new(
+                "Refused download from non-Google media host",
+                FailureKind::Content,
+                "host_refused",
+            ));
+        }
+        let encoded_url = serde_json::to_string(url).unwrap_or_else(|_| "\"\"".into());
+        let expr = format!(
+            r#"(async () => {{
+              const resp = await fetch({encoded_url}, {{ credentials: 'include' }});
+              if (!resp.ok) throw new Error('HTTP ' + resp.status);
+              const buf = new Uint8Array(await resp.arrayBuffer());
+              const chunks = [];
+              const step = 0x8000;
+              for (let i = 0; i < buf.length; i += step) {{
+                chunks.push(String.fromCharCode.apply(null, buf.subarray(i, i + step)));
+              }}
+              return btoa(chunks.join(''));
+            }})()"#
+        );
+        let val = self.tab.evaluate(&expr).await?;
+        let b64 = val.as_str().ok_or_else(|| {
+            FlowError::new(
+                "Browser media fetch returned non-string payload",
+                FailureKind::Transient,
+                "tab_fetch_bad_payload",
+            )
+        })?;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(b64)
+            .map_err(|e| {
+                FlowError::new(
+                    format!("Failed to decode browser media payload: {e}"),
+                    FailureKind::Transient,
+                    "tab_fetch_b64",
+                )
+            })?;
+        save_media_bytes(&bytes, dest_base, 512 * 1024 * 1024).map_err(FlowError::from)
     }
 
     async fn click_ctl(&self, c: &Ctl, settle_ms: u64) -> Result<(), FlowError> {

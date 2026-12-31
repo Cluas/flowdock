@@ -53,16 +53,33 @@ if [[ ! -d "$OUT_APP" ]]; then
   exit 1
 fi
 
+# Bundle embedded CEF browser sidecar if built (dist/FlowDockBrowser.app)
+CEF_BUNDLE="${FLOWDOCK_CEF_BUNDLE:-$ROOT_DIR/dist/FlowDockBrowser.app}"
+if [[ -d "$CEF_BUNDLE" ]]; then
+  echo "Embedding $CEF_BUNDLE into $OUT_APP/Contents/Helpers/FlowDockBrowser.app..."
+  mkdir -p "$OUT_APP/Contents/Helpers"
+  rm -rf "$OUT_APP/Contents/Helpers/FlowDockBrowser.app"
+  ditto "$CEF_BUNDLE" "$OUT_APP/Contents/Helpers/FlowDockBrowser.app"
+fi
+
 echo "Signing $OUT_APP with identity '$SIGN_IDENTITY'..."
 if [[ "$SIGN_IDENTITY" == "-" ]]; then
   codesign --force --deep --sign "-" "$OUT_APP"
 else
+  CEF_ENTITLEMENTS="$ROOT_DIR/assets/cef-entitlements.plist"
   while IFS= read -r -d '' nested; do
     codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$nested"
   done < <(find "$OUT_APP/Contents" -type f \( -name "*.dylib" -o -name "*.so" \) -print0)
   while IFS= read -r -d '' fw; do
     codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$fw"
-  done < <(find "$OUT_APP/Contents" -type d -name "*.framework" -print0)
+  done < <(find "$OUT_APP/Contents" -depth -type d -name "*.framework" -print0)
+  while IFS= read -r -d '' helper_app; do
+    if [[ -f "$CEF_ENTITLEMENTS" ]]; then
+      codesign --force --options runtime --timestamp --entitlements "$CEF_ENTITLEMENTS" --sign "$SIGN_IDENTITY" "$helper_app"
+    else
+      codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$helper_app"
+    fi
+  done < <(find "$OUT_APP/Contents" -depth -type d -name "*.app" -print0)
   if [[ -f "$OUT_APP/Contents/MacOS/FlowDock" ]]; then
     codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$OUT_APP/Contents/MacOS/FlowDock"
   fi

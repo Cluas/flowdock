@@ -75,6 +75,7 @@ pub struct StudioService {
     pub vault: Arc<dyn Vault>,
     pub queue: Arc<JobQueue>,
     pub runtimes: Arc<Mutex<HashMap<String, ProfileRuntime>>>,
+    pub cef_host: Arc<tokio::sync::Mutex<Option<Arc<flowdock_chrome::CefHostClient>>>>,
     pub api: tokio::sync::Mutex<Option<ApiController>>,
     pub tunnel: Arc<TunnelManager>,
     pub logo_processor: Arc<LogoProcessor>,
@@ -100,6 +101,7 @@ impl StudioService {
         let db_path = config.data_dir.join("flowdock.db");
         let store = Arc::new(Store::open(&db_path, vault.clone())?);
         let runtimes = Arc::new(Mutex::new(HashMap::new()));
+        let cef_host = Arc::new(tokio::sync::Mutex::new(None));
         let (events, _) = broadcast::channel(256);
 
         let logo_engine = Arc::new(ExternalOrModelLogoEngine::new(
@@ -128,6 +130,7 @@ impl StudioService {
             vault,
             queue,
             runtimes,
+            cef_host,
             api: tokio::sync::Mutex::new(None),
             tunnel,
             logo_processor,
@@ -241,8 +244,14 @@ impl StudioService {
                 jobs: Vec::new(),
                 count_more: 0,
             });
-        let characters = self.store.list_characters(false).unwrap_or_default();
+        let mut characters = self.store.list_characters(false).unwrap_or_default();
+        for ch in &mut characters {
+            if let Ok(Some(asset)) = self.store.get_asset(&ch.portrait_token) {
+                ch.portrait_path = Some(asset.local_path);
+            }
+        }
         let install = locate_chrome(settings.chrome_path.as_deref());
+        let cef_install = flowdock_chrome::locate_cef_browser(None);
         let vault_available = self.vault.available();
         let env = Environment {
             version: self.version.clone(),
@@ -251,6 +260,11 @@ impl StudioService {
                 found: install.found,
                 path: install.path,
                 version: install.version,
+            },
+            cef: ChromeEnvInfo {
+                found: cef_install.found,
+                path: cef_install.path,
+                version: cef_install.version,
             },
             vault_available,
             data_dir: self.data_dir.to_string_lossy().to_string(),
@@ -537,8 +551,48 @@ impl StudioService {
             target_url,
             settings.park_chrome && mode == ChromeMode::Control,
             settings.chrome_path.as_deref(),
+            settings.browser_engine,
+            Some(&self.cef_host),
         )
         .await
+    }
+
+    pub async fn take_over_browser(
+        &self,
+        profile_id: &str,
+        reason: Option<String>,
+    ) -> Result<(), FlowDockError> {
+        let is_running = {
+            let map = self.runtimes.lock().unwrap();
+            map.get(profile_id)
+                .is_some_and(|r| r.state == ChromeState::Running)
+        };
+        if !is_running {
+            self.start_chrome(profile_id, ChromeMode::Control, None)
+                .await?;
+        }
+        crate::runtime::set_profile_control_mode(
+            &self.runtimes,
+            &self.events,
+            profile_id,
+            flowdock_domain::ControlMode::HumanTakeover,
+            Some(reason.unwrap_or_else(|| "Human takeover active".into())),
+        )?;
+        Ok(())
+    }
+
+    pub async fn hand_back_browser(&self, profile_id: &str) -> Result<(), FlowDockError> {
+        crate::runtime::set_profile_control_mode(
+            &self.runtimes,
+            &self.events,
+            profile_id,
+            flowdock_domain::ControlMode::AgentManaged,
+            None,
+        )?;
+        self.queue.release_hold(profile_id);
+        let _ = self.refresh_session(profile_id).await;
+        self.notify_change();
+        Ok(())
     }
 
     pub async fn stop_chrome(&self, profile_id: &str) -> Result<(), FlowDockError> {
@@ -556,6 +610,10 @@ impl StudioService {
             match &rt.chrome {
                 Some(ActiveChrome::Control(s)) => ActiveChrome::Control(s.clone()),
                 Some(ActiveChrome::Plain(p)) => ActiveChrome::Plain(p.clone()),
+                Some(ActiveChrome::Cef { client, view_mode }) => ActiveChrome::Cef {
+                    client: client.clone(),
+                    view_mode: *view_mode,
+                },
                 None => return Err(FlowDockError::chrome("Chrome is not running")),
             }
         };
@@ -568,18 +626,32 @@ impl StudioService {
                 let g = p.lock().await;
                 let _ = g.focus().await?;
             }
+            ActiveChrome::Cef { client, .. } => {
+                client.focus(profile_id)?;
+            }
         }
         self.notify_change();
         Ok(())
     }
 
     pub fn park_chrome(&self, profile_id: &str) -> Result<(), FlowDockError> {
-        let mut map = self.runtimes.lock().unwrap();
-        let rt = map
-            .get_mut(profile_id)
-            .ok_or_else(|| FlowDockError::chrome("Chrome is not running"))?;
-        rt.parked = true;
-        drop(map);
+        let sess = {
+            let mut map = self.runtimes.lock().unwrap();
+            let rt = map
+                .get_mut(profile_id)
+                .ok_or_else(|| FlowDockError::chrome("Chrome is not running"))?;
+            rt.parked = true;
+            match &rt.chrome {
+                Some(ActiveChrome::Control(s)) => Some(s.clone()),
+                _ => None,
+            }
+        };
+        if let Some(s) = sess {
+            tokio::spawn(async move {
+                let g = s.lock().await;
+                let _ = g.park().await;
+            });
+        }
         self.notify_change();
         Ok(())
     }
@@ -590,15 +662,29 @@ impl StudioService {
         url: &str,
         new_tab: bool,
     ) -> Result<(), FlowDockError> {
-        let sess = {
+        let target = {
             let map = self.runtimes.lock().unwrap();
             match map.get(profile_id).and_then(|r| r.chrome.as_ref()) {
-                Some(ActiveChrome::Control(s)) => s.clone(),
-                _ => return Err(FlowDockError::chrome("Controlled Chrome not running")),
+                Some(ActiveChrome::Control(s)) => ActiveChrome::Control(s.clone()),
+                Some(ActiveChrome::Cef { client, view_mode }) => ActiveChrome::Cef {
+                    client: client.clone(),
+                    view_mode: *view_mode,
+                },
+                _ => return Err(FlowDockError::chrome("Controlled browser not running")),
             }
         };
-        let g = sess.lock().await;
-        g.open_url(url, new_tab).await?;
+        match target {
+            ActiveChrome::Control(sess) => {
+                let g = sess.lock().await;
+                g.open_url(url, new_tab).await?;
+            }
+            ActiveChrome::Cef { client, .. } => {
+                client.navigate(profile_id, url)?;
+            }
+            ActiveChrome::Plain(_) => {
+                return Err(FlowDockError::chrome("Plain browser cannot be navigated remotely"))
+            }
+        }
         self.notify_change();
         Ok(())
     }
@@ -641,8 +727,13 @@ impl StudioService {
     }
 
     pub async fn send_input(&self, profile_id: &str, input: LiveInput) -> Result<(), FlowDockError> {
-        if self.queue.view().active.contains_key(profile_id) {
-            return Err(FlowDockError::conflict("Profile is busy executing a job"));
+        let is_human_mode = {
+            let map = self.runtimes.lock().unwrap();
+            map.get(profile_id)
+                .is_some_and(|r| r.control_mode != flowdock_domain::ControlMode::AgentManaged)
+        };
+        if !is_human_mode && self.queue.view().active.contains_key(profile_id) {
+            return Err(FlowDockError::conflict("Profile is busy executing a job — click Take Over first"));
         }
         send_profile_input(&self.runtimes, profile_id, &input).await
     }
@@ -879,6 +970,30 @@ impl StudioService {
         )
     }
 
+    pub fn stage_base64_asset(
+        &self,
+        name: &str,
+        data_base64: &str,
+    ) -> Result<AssetRecord, FlowDockError> {
+        use base64::Engine as _;
+        let data = base64::engine::general_purpose::STANDARD
+            .decode(data_base64.trim())
+            .map_err(|e| FlowDockError::validation(format!("Invalid base64 image data: {e}")))?;
+        let clean_name = if name.trim().is_empty() {
+            "image.png"
+        } else {
+            name.trim()
+        };
+        stage_bytes_asset(
+            &self.store,
+            &self.data_dir.join("assets"),
+            clean_name,
+            &data,
+            "ui",
+            true,
+        )
+    }
+
     pub async fn extract_output_last_frame(
         &self,
         output_id: &str,
@@ -967,11 +1082,18 @@ impl StudioService {
             input.body.as_deref(),
             &input.voice,
         );
+        let portrait_path = self
+            .store
+            .get_asset(&portrait)
+            .ok()
+            .flatten()
+            .map(|a| a.local_path);
         let ch = Character {
             id: char_id,
             name: input.name,
             personality: input.personality,
             portrait_token: portrait,
+            portrait_path,
             body_token: input.body,
             voice: input.voice,
             content_hash: hash,

@@ -1,14 +1,16 @@
-import { Clipboard, computed, effect, Scroll, signal, Text, View } from "nsh";
+import { Clipboard, computed, effect, Scroll, signal, Text, View, type JSX } from "nsh";
 import { Button } from "nsh/base";
 import type {
   ApiAuditRecord,
   ApiScope,
+  BrowserEngine,
   FlowDockBridge,
   NewApiKeyResult,
   RemoteMode,
   Settings,
   WaitMode,
 } from "../bridge";
+import { Icon, type IconName } from "./icons";
 import {
   ActionButton,
   Card,
@@ -17,11 +19,17 @@ import {
   formatTimeAgo,
   ModalDialog,
   Pill,
-  SectionHeader,
   TextInput,
   ToggleSwitch,
   type ChipOption,
 } from "./primitives";
+import { MONO_TEXT, SMOOTH_TRANSITION, STUDIO, TABULAR_NUMS } from "./theme";
+
+const BROWSER_ENGINE_OPTIONS: readonly ChipOption<BrowserEngine>[] = [
+  { value: "auto", label: "Auto (Prefer Embedded CEF)", testID: "settings-engine-auto" },
+  { value: "cef", label: "Embedded CEF", testID: "settings-engine-cef" },
+  { value: "chrome", label: "System Chrome", testID: "settings-engine-chrome" },
+];
 
 const WAIT_MODE_OPTIONS: readonly ChipOption<WaitMode>[] = [
   { value: "full", label: "Full (Keep Chrome Open)", testID: "settings-wait-full" },
@@ -37,10 +45,110 @@ const REMOTE_MODE_OPTIONS: readonly ChipOption<RemoteMode>[] = [
 
 const ALL_SCOPES: readonly ApiScope[] = ["read", "generate", "characters"];
 
+function SettingsSectionHeader(props: {
+  icon: IconName;
+  title: string;
+  description: string;
+  right?: JSX.Element;
+}) {
+  return (
+    <View
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        justifyContent: "space-between",
+        flexWrap: "wrap",
+        gap: 10,
+      }}
+    >
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 10, flex: 1, minWidth: 240 }}>
+        <View
+          style={{
+            width: 30,
+            height: 30,
+            borderRadius: 8,
+            borderCurve: "continuous",
+            backgroundColor: STUDIO.accentTintBg,
+            borderWidth: 1,
+            borderColor: STUDIO.borderAccent,
+            alignItems: "center",
+            justifyContent: "center",
+            flexShrink: 0,
+          }}
+        >
+          <Icon name={props.icon} size={14} color={STUDIO.accentBright} />
+        </View>
+        <View style={{ flex: 1, gap: 1 }}>
+          <Text
+            style={{
+              fontSize: 14.5,
+              fontWeight: "650",
+              letterSpacing: -0.2,
+              color: STUDIO.textPrimary,
+            }}
+          >
+            {props.title}
+          </Text>
+          <Text style={{ fontSize: 12, color: STUDIO.textSecondary }}>
+            {props.description}
+          </Text>
+        </View>
+      </View>
+      <If when={props.right}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+          {props.right}
+        </View>
+      </If>
+    </View>
+  );
+}
+
+/** macOS System Settings style borderless toggle row: text left, switch right, subtle hairline dividers */
+function ToggleRow(props: {
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  label: string;
+  description?: string;
+  testID?: string;
+  first?: boolean;
+}) {
+  return (
+    <View
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        justifyContent: "space-between",
+        gap: 16,
+        paddingVertical: 11,
+        borderTopWidth: props.first ? 0 : 1,
+        borderTopColor: STUDIO.borderSubtle,
+      }}
+    >
+      <View style={{ flex: 1, gap: 2 }}>
+        <Text style={{ fontSize: 13, fontWeight: "500", color: STUDIO.textPrimary }}>
+          {props.label}
+        </Text>
+        <If when={props.description}>
+          <Text style={{ fontSize: 11.5, color: STUDIO.textTertiary, lineHeight: 16 }}>
+            {props.description}
+          </Text>
+        </If>
+      </View>
+      <ToggleSwitch
+        testID={props.testID}
+        checked={props.checked}
+        onChange={props.onChange}
+      />
+    </View>
+  );
+}
+
 export function SettingsScreen(props: { bridge: FlowDockBridge }) {
   const s0 = props.bridge.snapshot().settings;
+  let lastSyncedJson = JSON.stringify(s0);
 
-  // Editable form signals synced from snapshot
+  // Editable form signals synced from backend snapshot only when settings actually change
+  const browserEngine = signal<BrowserEngine>(s0.browserEngine ?? "auto");
   const chromePath = signal<string>(s0.chromePath ?? "");
   const chromeIdleMin = signal<string>(String(s0.chromeIdleMin));
   const maxRunning = signal<string>(String(s0.maxRunning));
@@ -63,6 +171,9 @@ export function SettingsScreen(props: { bridge: FlowDockBridge }) {
   const remoteToken = signal<string>("");
   const remotePort = signal<string>(String(s0.remotePort));
 
+  // Progressive disclosure toggles
+  const showMcpJson = signal<boolean>(false);
+
   // API key creation & audit & guide modals
   const keyModalOpen = signal<boolean>(false);
   const keyName = signal<string>("Local Agent");
@@ -75,15 +186,68 @@ export function SettingsScreen(props: { bridge: FlowDockBridge }) {
   const auditOpen = signal<boolean>(false);
   const guideMarkdown = signal<string | null>(null);
 
-  // Keep waitMode / port synced when snapshot changes externally
+  // Sync only when backend settings JSON genuinely changes (never wipe in-progress edits on 500ms polls)
   effect(() => {
     const s = props.bridge.snapshot().settings;
-    waitMode.set(s.waitMode);
+    const nextJson = JSON.stringify(s);
+    if (nextJson === lastSyncedJson) return;
+    lastSyncedJson = nextJson;
+
+    browserEngine.set(s.browserEngine ?? "auto");
+    chromePath.set(s.chromePath ?? "");
+    chromeIdleMin.set(String(s.chromeIdleMin));
+    maxRunning.set(String(s.maxRunning));
     parkChrome.set(s.parkChrome);
     autoStartChrome.set(s.autoStartChrome);
     signInPlain.set(s.signInPlain);
+
+    waitMode.set(s.waitMode);
+    maxConcurrent.set(String(s.maxConcurrent));
+    pacingSec.set(String(s.pacingSec));
     removeLogo.set(s.removeLogo);
     agreeImageRights.set(s.agreeImageRights);
+
+    jobCreditCap.set(String(s.jobCreditCap));
+    dailyCreditCap.set(String(s.dailyCreditCap));
+
+    apiPort.set(String(s.apiPort));
+    remoteMode.set(s.remoteMode);
+    remoteHostname.set(s.remoteHostname ?? "");
+    remotePort.set(String(s.remotePort));
+  });
+
+  const isDirty = computed(() => {
+    const s = props.bridge.snapshot().settings;
+    const nextChromePath = chromePath().trim() || null;
+    const nextIdle = Math.max(0, Number.parseInt(chromeIdleMin(), 10) || 0);
+    const nextMaxRunning = Math.max(
+      1,
+      Math.min(24, Number.parseInt(maxRunning(), 10) || s.maxRunning),
+    );
+    const nextMaxConcurrent = Math.max(
+      1,
+      Number.parseInt(maxConcurrent(), 10) || s.maxConcurrent,
+    );
+    const nextPacing = Math.max(0, Number.parseInt(pacingSec(), 10) || 0);
+    const nextJobCap = Math.max(0, Number.parseInt(jobCreditCap(), 10) || 0);
+    const nextDailyCap = Math.max(0, Number.parseInt(dailyCreditCap(), 10) || 0);
+
+    return (
+      browserEngine() !== (s.browserEngine ?? "auto") ||
+      nextChromePath !== (s.chromePath ?? null) ||
+      nextIdle !== s.chromeIdleMin ||
+      nextMaxRunning !== s.maxRunning ||
+      parkChrome() !== s.parkChrome ||
+      autoStartChrome() !== s.autoStartChrome ||
+      signInPlain() !== s.signInPlain ||
+      waitMode() !== s.waitMode ||
+      nextMaxConcurrent !== s.maxConcurrent ||
+      nextPacing !== s.pacingSec ||
+      removeLogo() !== s.removeLogo ||
+      agreeImageRights() !== s.agreeImageRights ||
+      nextJobCap !== s.jobCreditCap ||
+      nextDailyCap !== s.dailyCreditCap
+    );
   });
 
   const mcpConfigJson = computed(() => {
@@ -111,6 +275,7 @@ export function SettingsScreen(props: { bridge: FlowDockBridge }) {
     const cur = props.bridge.snapshot().settings;
     const next: Settings = {
       ...cur,
+      browserEngine: browserEngine(),
       chromePath: chromePath().trim() || null,
       chromeIdleMin: Math.max(0, Number.parseInt(chromeIdleMin(), 10) || 0),
       maxRunning: Math.max(1, Math.min(24, Number.parseInt(maxRunning(), 10) || cur.maxRunning)),
@@ -223,235 +388,350 @@ export function SettingsScreen(props: { bridge: FlowDockBridge }) {
 
   return (
     <View testID="screen-settings" style={{ flex: 1, minHeight: 0 }}>
-      <Scroll style={{ flex: 1 }} contentStyle={{ padding: 20, gap: 16 }}>
-        <SectionHeader
-          title="Settings"
-          subtitle="Configure Chrome runtime, LightWatch, credit safety caps, Local API / MCP, and Remote Access."
-          actions={
-            <ActionButton
-              testID="settings-save-btn"
-              label="Save Settings"
-              size="sm"
-              variant="primary"
-              loading={props.bridge.busy() === "settings:save"}
-              onPress={() => void saveGeneralSettings()}
-            />
-          }
+      {/* Sleek Compact Sticky Bar (no duplicate giant Settings title) */}
+      <View
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: 12,
+          paddingHorizontal: 20,
+          paddingVertical: 10,
+          backgroundColor: STUDIO.bgSubtle,
+          borderBottomWidth: 1,
+          borderBottomColor: STUDIO.borderSubtle,
+          flexShrink: 0,
+        }}
+      >
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 10, flex: 1, minWidth: 0 }}>
+          <Text style={{ fontSize: 12.5, color: STUDIO.textSecondary, numberOfLines: 1 }}>
+            Browser runtime, LightWatch polling, credit safety caps, and Local API / MCP access.
+          </Text>
+          <If when={isDirty()}>
+            <Pill label="Unsaved changes" tone="warn" dot />
+          </If>
+        </View>
+        <ActionButton
+          testID="settings-save-btn"
+          label={isDirty() ? "Save Changes" : "Save Settings"}
+          icon="check"
+          size="sm"
+          variant={isDirty() ? "primary" : "secondary"}
+          loading={props.bridge.busy() === "settings:save"}
+          onPress={() => void saveGeneralSettings()}
         />
+      </View>
 
-        {/* Chrome & Runtime */}
-        <Card style={{ gap: 12 }}>
-          <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-            <Text class="text-foreground" style={{ fontSize: 15, fontWeight: "700" }}>
-              Chrome & Runtime
-            </Text>
-            <Pill
-              label={
-                props.bridge.snapshot().env.chrome.found
-                  ? `Detected ${props.bridge.snapshot().env.chrome.version ?? "Chrome"}`
-                  : "Chrome Not Found"
-              }
-              tone={props.bridge.snapshot().env.chrome.found ? "success" : "warn"}
+      <Scroll style={{ flex: 1 }} contentStyle={{ padding: 20, gap: 16 }}>
+        {/* 1. Browser Engine & Runtime */}
+        <Card style={{ gap: 14 }}>
+          <SettingsSectionHeader
+            icon="browsers"
+            title="Browser Engine & Runtime"
+            description="Control how FlowDock launches isolated embedded CEF or system Chrome sessions."
+            right={
+              <>
+                <Pill
+                  label={
+                    props.bridge.snapshot().env.cef?.found
+                      ? `Embedded ${props.bridge.snapshot().env.cef?.version ?? "CEF"}`
+                      : "CEF Not Built"
+                  }
+                  tone={props.bridge.snapshot().env.cef?.found ? "success" : "neutral"}
+                  dot
+                />
+                <Pill
+                  label={
+                    props.bridge.snapshot().env.chrome.found
+                      ? `Chrome ${props.bridge.snapshot().env.chrome.version ?? ""}`.trim()
+                      : "Chrome Not Found"
+                  }
+                  tone={props.bridge.snapshot().env.chrome.found ? "success" : "warn"}
+                  dot
+                />
+              </>
+            }
+          />
+
+          <Field
+            label="Browser Engine"
+            hint="Embedded CEF runs inside FlowDockBrowser.app with live OSR frames and Agent/Human takeover; Auto falls back to system Chrome when CEF is not bundled."
+          >
+            <ChipGroup
+              variant="segmented"
+              options={BROWSER_ENGINE_OPTIONS}
+              value={browserEngine()}
+              onChange={(v) => browserEngine.set(v)}
             />
+          </Field>
+
+          <View
+            style={{
+              display: "grid",
+              gridTemplateColumns: "1fr 1fr",
+              gap: 12,
+            }}
+          >
+            <Field label="Idle Shutdown (min)" hint="0 disables automatic idle reaping">
+              <TextInput
+                testID="settings-idle-min-input"
+                value={chromeIdleMin()}
+                onChange={(v) => chromeIdleMin.set(v)}
+                placeholder="10"
+              />
+            </Field>
+            <Field label="Max Running Chrome" hint="Concurrent profile browser limit (1–24)">
+              <TextInput
+                value={maxRunning()}
+                onChange={(v) => maxRunning.set(v)}
+                placeholder="6"
+              />
+            </Field>
           </View>
 
           <Field
-            label="Chrome Executable Path (leave blank for auto-detect)"
-            hint={props.bridge.snapshot().env.chrome.path ?? "Auto-detecting Google Chrome / Chromium"}
+            label="Advanced Path · Chrome Executable"
+            right={
+              <If when={!chromePath().trim()}>
+                <Text style={{ fontSize: 11, color: STUDIO.textTertiary }}>
+                  Auto-detected
+                </Text>
+              </If>
+            }
+            hint={props.bridge.snapshot().env.chrome.path ?? "Leave blank to auto-detect Google Chrome / Chromium"}
           >
             <TextInput
               testID="settings-chrome-path-input"
               value={chromePath()}
               onChange={(v) => chromePath.set(v)}
               placeholder="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+              fontSize={12.5}
+              minHeight={34}
             />
           </Field>
 
-          <View style={{ flexDirection: "row", gap: 12, flexWrap: "wrap" }}>
-            <View style={{ width: 180 }}>
-              <Field label="Idle Shutdown (min)" hint="0 disables auto-reap">
-                <TextInput
-                  testID="settings-idle-min-input"
-                  value={chromeIdleMin()}
-                  onChange={(v) => chromeIdleMin.set(v)}
-                  placeholder="10"
-                />
-              </Field>
-            </View>
-            <View style={{ width: 180 }}>
-              <Field label="Max Running Chrome">
-                <TextInput
-                  value={maxRunning()}
-                  onChange={(v) => maxRunning.set(v)}
-                  placeholder="6"
-                />
-              </Field>
-            </View>
-          </View>
-
-          <View style={{ gap: 10 }}>
-            <ToggleSwitch
+          {/* Borderless macOS-style Toggle List */}
+          <View
+            style={{
+              borderTopWidth: 1,
+              borderTopColor: STUDIO.borderSubtle,
+              marginTop: 2,
+            }}
+          >
+            <ToggleRow
+              first
               checked={parkChrome()}
               onChange={(v) => parkChrome.set(v)}
               label="Park Chrome off-screen while running automated jobs"
+              description="Keeps system Chrome windows out of your active macOS desktop space."
             />
-            <ToggleSwitch
+            <ToggleRow
               checked={autoStartChrome()}
               onChange={(v) => autoStartChrome.set(v)}
               label="Auto-start Chrome when jobs are queued"
+              description="Automatically launches stopped profiles as soon as matching work enters the queue."
             />
-            <ToggleSwitch
+            <ToggleRow
               checked={signInPlain()}
               onChange={(v) => signInPlain.set(v)}
               label="Use plain Chrome (without CDP flags) for Google sign-in"
+              description="Prevents Google anti-automation sign-in rejection when authenticating profiles."
             />
           </View>
         </Card>
 
-        {/* LightWatch & Queue */}
-        <Card style={{ gap: 12 }}>
-          <Text class="text-foreground" style={{ fontSize: 15, fontWeight: "700" }}>
-            LightWatch & Queue Execution
-          </Text>
+        {/* 2. LightWatch & Queue Execution */}
+        <Card style={{ gap: 14 }}>
+          <SettingsSectionHeader
+            icon="bolt"
+            title="LightWatch & Queue Execution"
+            description="Tune generation polling behavior, concurrency, pacing, and output post-processing."
+          />
 
           <Field
             label="Wait Mode"
             hint="LightWatch polls Flow HTTP endpoints after submit; Closed releases Chrome memory while waiting."
           >
             <ChipGroup
+              variant="segmented"
               options={WAIT_MODE_OPTIONS}
               value={waitMode()}
               onChange={(v) => waitMode.set(v)}
             />
           </Field>
 
-          <View style={{ flexDirection: "row", gap: 12, flexWrap: "wrap" }}>
-            <View style={{ width: 180 }}>
-              <Field label="Max Concurrent Jobs">
-                <TextInput
-                  value={maxConcurrent()}
-                  onChange={(v) => maxConcurrent.set(v)}
-                  placeholder="3"
-                />
-              </Field>
-            </View>
-            <View style={{ width: 180 }}>
-              <Field label="Pacing Interval (sec)">
-                <TextInput
-                  value={pacingSec()}
-                  onChange={(v) => pacingSec.set(v)}
-                  placeholder="2"
-                />
-              </Field>
-            </View>
+          <View
+            style={{
+              display: "grid",
+              gridTemplateColumns: "1fr 1fr",
+              gap: 12,
+            }}
+          >
+            <Field label="Max Concurrent Jobs" hint="Simultaneous active jobs across all profiles">
+              <TextInput
+                value={maxConcurrent()}
+                onChange={(v) => maxConcurrent.set(v)}
+                placeholder="3"
+              />
+            </Field>
+            <Field label="Pacing Interval (sec)" hint="Minimum delay between consecutive submissions">
+              <TextInput
+                value={pacingSec()}
+                onChange={(v) => pacingSec.set(v)}
+                placeholder="2"
+              />
+            </Field>
           </View>
 
-          <View style={{ gap: 10 }}>
-            <ToggleSwitch
+          <View
+            style={{
+              borderTopWidth: 1,
+              borderTopColor: STUDIO.borderSubtle,
+              marginTop: 2,
+            }}
+          >
+            <ToggleRow
+              first
               checked={removeLogo()}
               onChange={(v) => removeLogo.set(v)}
               label="Automatically remove Gemini watermark on downloaded outputs"
+              description="Runs local logo removal on downloaded media while preserving originals."
             />
-            <ToggleSwitch
+            <ToggleRow
               checked={agreeImageRights()}
               onChange={(v) => agreeImageRights.set(v)}
               label="Confirm rights to uploaded reference images"
+              description="Auto-acknowledges Flow's image upload rights confirmation dialog."
             />
           </View>
         </Card>
 
-        {/* Credit Safety Caps */}
-        <Card style={{ gap: 12 }}>
-          <Text class="text-foreground" style={{ fontSize: 15, fontWeight: "700" }}>
-            Credit Safety Caps
-          </Text>
-          <View style={{ flexDirection: "row", gap: 12, flexWrap: "wrap" }}>
-            <View style={{ width: 200 }}>
-              <Field label="Per-Job Credit Cap" hint="0 = unlimited">
-                <TextInput
-                  testID="settings-job-cap-input"
-                  value={jobCreditCap()}
-                  onChange={(v) => jobCreditCap.set(v)}
-                  placeholder="50"
-                />
-              </Field>
-            </View>
-            <View style={{ width: 200 }}>
-              <Field label="Daily Credit Cap" hint="0 = unlimited">
-                <TextInput
-                  testID="settings-daily-cap-input"
-                  value={dailyCreditCap()}
-                  onChange={(v) => dailyCreditCap.set(v)}
-                  placeholder="0"
-                />
-              </Field>
-            </View>
+        {/* 3. Credit Safety Caps */}
+        <Card style={{ gap: 14 }}>
+          <SettingsSectionHeader
+            icon="shield"
+            title="Credit Safety Caps"
+            description="Guard against runaway generation spend with hard per-job and daily limits."
+          />
+
+          <View
+            style={{
+              display: "grid",
+              gridTemplateColumns: "1fr 1fr",
+              gap: 12,
+            }}
+          >
+            <Field label="Per-Job Credit Cap" hint="0 = unlimited">
+              <TextInput
+                testID="settings-job-cap-input"
+                value={jobCreditCap()}
+                onChange={(v) => jobCreditCap.set(v)}
+                placeholder="50"
+              />
+            </Field>
+            <Field label="Daily Credit Cap" hint="0 = unlimited">
+              <TextInput
+                testID="settings-daily-cap-input"
+                value={dailyCreditCap()}
+                onChange={(v) => dailyCreditCap.set(v)}
+                placeholder="0"
+              />
+            </Field>
           </View>
         </Card>
 
-        {/* Local API & MCP Server */}
+        {/* 4. Local API & MCP Server */}
         <Card testID="settings-api-card" style={{ gap: 14 }}>
-          <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 8 }}>
-            <View style={{ gap: 2 }}>
-              <Text class="text-foreground" style={{ fontSize: 15, fontWeight: "700" }}>
-                Local API & MCP Server
-              </Text>
-              <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
-                Expose FlowDock REST (/v1) and MCP (/mcp) endpoints for AI agents on 127.0.0.1.
-              </Text>
-            </View>
-            <Pill
-              testID="settings-api-status"
-              label={
-                props.bridge.snapshot().api.enabled
-                  ? props.bridge.snapshot().api.listening
-                    ? `Listening :${props.bridge.snapshot().api.port}`
-                    : `Enabled :${props.bridge.snapshot().api.port}`
-                  : "Disabled"
-              }
-              tone={
-                props.bridge.snapshot().api.listening
-                  ? "success"
-                  : props.bridge.snapshot().api.enabled
-                    ? "warn"
-                    : "neutral"
-              }
-            />
-          </View>
+          <SettingsSectionHeader
+            icon="terminal"
+            title="Local API & MCP Server"
+            description="Expose FlowDock REST (/v1) and MCP (/mcp) endpoints for AI agents on 127.0.0.1."
+            right={
+              <Pill
+                testID="settings-api-status"
+                label={
+                  props.bridge.snapshot().api.enabled
+                    ? props.bridge.snapshot().api.listening
+                      ? `Listening :${props.bridge.snapshot().api.port}`
+                      : `Enabled :${props.bridge.snapshot().api.port}`
+                    : "Disabled"
+                }
+                tone={
+                  props.bridge.snapshot().api.listening
+                    ? "success"
+                    : props.bridge.snapshot().api.enabled
+                      ? "warn"
+                      : "neutral"
+                }
+                dot
+                pulse={props.bridge.snapshot().api.listening}
+              />
+            }
+          />
 
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 14, flexWrap: "wrap" }}>
-            <ToggleSwitch
+          {/* Clean Borderless Toggle Row + Compact Port Controls */}
+          <View
+            style={{
+              borderTopWidth: 1,
+              borderTopColor: STUDIO.borderSubtle,
+            }}
+          >
+            <ToggleRow
+              first
               testID="settings-api-toggle"
               checked={props.bridge.snapshot().api.enabled}
               onChange={(checked) => void toggleApiServer(checked)}
               label="Enable Local API & MCP"
+              description="Bind loopback HTTP server for Claude Desktop, Cursor, and local scripts."
             />
-            <View style={{ width: 120 }}>
-              <TextInput
-                testID="settings-api-port-input"
-                value={apiPort()}
-                onChange={(v) => apiPort.set(v)}
-                placeholder="47831"
-              />
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "space-between",
+                flexWrap: "wrap",
+                gap: 10,
+                paddingTop: 11,
+                borderTopWidth: 1,
+                borderTopColor: STUDIO.borderSubtle,
+              }}
+            >
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                <Text style={{ fontSize: 12.5, fontWeight: "500", color: STUDIO.textSecondary }}>
+                  Port
+                </Text>
+                <View style={{ width: 96 }}>
+                  <TextInput
+                    testID="settings-api-port-input"
+                    value={apiPort()}
+                    onChange={(v) => apiPort.set(v)}
+                    placeholder="47831"
+                    fontSize={12.5}
+                    minHeight={32}
+                  />
+                </View>
+                <ActionButton
+                  label="Apply Port"
+                  size="xs"
+                  variant="secondary"
+                  onPress={() => void toggleApiServer(props.bridge.snapshot().api.enabled)}
+                />
+              </View>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                <ActionButton
+                  label="Audit Log"
+                  size="xs"
+                  variant="ghost"
+                  onPress={() => void openAudit()}
+                />
+                <ActionButton
+                  label="Agent Guide"
+                  size="xs"
+                  variant="ghost"
+                  onPress={() => void openGuide()}
+                />
+              </View>
             </View>
-            <ActionButton
-              label="Apply Port"
-              size="sm"
-              variant="secondary"
-              onPress={() => void toggleApiServer(props.bridge.snapshot().api.enabled)}
-            />
-            <ActionButton
-              label="Audit Log"
-              size="sm"
-              variant="ghost"
-              onPress={() => void openAudit()}
-            />
-            <ActionButton
-              label="Agent Guide"
-              size="sm"
-              variant="ghost"
-              onPress={() => void openGuide()}
-            />
           </View>
 
           {/* Newly created key notice */}
@@ -459,30 +739,49 @@ export function SettingsScreen(props: { bridge: FlowDockBridge }) {
             {(ck) => (
               <View
                 style={{
-                  backgroundColor: "#34C7591A",
+                  backgroundColor: STUDIO.tones.success.bg,
                   borderWidth: 1,
-                  borderColor: "#34C75955",
+                  borderColor: STUDIO.tones.success.border,
                   borderRadius: 10,
+                  borderCurve: "continuous",
                   padding: 12,
-                  gap: 6,
+                  gap: 8,
                 }}
               >
-                <Text style={{ color: "#248A3D", fontSize: 12, fontWeight: "700" }}>
+                <Text
+                  style={{
+                    color: STUDIO.tones.success.fg,
+                    fontSize: 12,
+                    fontWeight: "700",
+                  }}
+                >
                   New API Key Created (copy now — shown only once):
                 </Text>
-                <Text class="text-foreground" style={{ fontSize: 12 }}>
-                  {ck().key}
-                </Text>
+                <View
+                  style={{
+                    backgroundColor: STUDIO.mediaMat,
+                    borderRadius: 8,
+                    paddingHorizontal: 10,
+                    paddingVertical: 8,
+                    borderWidth: 1,
+                    borderColor: STUDIO.border,
+                  }}
+                >
+                  <Text style={{ color: STUDIO.textPrimary, fontSize: 12, ...MONO_TEXT }}>
+                    {ck().key}
+                  </Text>
+                </View>
                 <View style={{ flexDirection: "row", gap: 8 }}>
                   <ActionButton
                     label="Copy Key"
-                    size="sm"
+                    icon="copy"
+                    size="xs"
                     variant="primary"
                     onPress={() => void copyText(ck().key, "API key")}
                   />
                   <ActionButton
                     label="Dismiss"
-                    size="sm"
+                    size="xs"
                     variant="ghost"
                     onPress={() => createdKey.set(null)}
                   />
@@ -491,16 +790,37 @@ export function SettingsScreen(props: { bridge: FlowDockBridge }) {
             )}
           </If>
 
-          {/* API Keys Table */}
-          <View style={{ gap: 8 }}>
-            <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-              <Text class="text-foreground" style={{ fontSize: 13, fontWeight: "600" }}>
+          {/* API Keys Section */}
+          <View
+            style={{
+              borderTopWidth: 1,
+              borderTopColor: STUDIO.borderSubtle,
+              paddingTop: 12,
+              gap: 8,
+            }}
+          >
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "space-between",
+              }}
+            >
+              <Text
+                style={{
+                  fontSize: 13,
+                  fontWeight: "600",
+                  color: STUDIO.textPrimary,
+                  ...TABULAR_NUMS,
+                }}
+              >
                 API Keys ({props.bridge.snapshot().api.keys.length})
               </Text>
               <ActionButton
                 testID="settings-create-key-btn"
                 label="Create API Key"
-                size="sm"
+                icon="plus"
+                size="xs"
                 variant="secondary"
                 onPress={() => keyModalOpen.set(true)}
               />
@@ -509,17 +829,19 @@ export function SettingsScreen(props: { bridge: FlowDockBridge }) {
             <If
               when={props.bridge.snapshot().api.keys.length > 0}
               else={
-                <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
-                  No API keys created yet.
+                <Text style={{ fontSize: 12, color: STUDIO.textTertiary }}>
+                  No API keys created yet. Generate a bearer token to authenticate local or remote MCP clients.
                 </Text>
               }
             >
-              <View style={{ gap: 6 }}>
+              <View style={{ gap: 0 }}>
                 <Each of={props.bridge.snapshot().api.keys} key={(k) => k.id}>
-                  {(k) => (
+                  {(k, idx) => (
                     <View
-                      class="bg-muted rounded-lg px-3 py-2"
                       style={{
+                        paddingVertical: 9,
+                        borderTopWidth: idx() === 0 ? 0 : 1,
+                        borderTopColor: STUDIO.borderSubtle,
                         flexDirection: "row",
                         alignItems: "center",
                         justifyContent: "space-between",
@@ -527,11 +849,23 @@ export function SettingsScreen(props: { bridge: FlowDockBridge }) {
                       }}
                     >
                       <View style={{ flex: 1, gap: 2 }}>
-                        <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                          <Text class="text-foreground" style={{ fontSize: 13, fontWeight: "600" }}>
+                        <View style={{ flexDirection: "row", alignItems: "center", gap: 7, flexWrap: "wrap" }}>
+                          <Text
+                            style={{
+                              fontSize: 13,
+                              fontWeight: "600",
+                              color: STUDIO.textPrimary,
+                            }}
+                          >
                             {k().name}
                           </Text>
-                          <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
+                          <Text
+                            style={{
+                              fontSize: 11,
+                              color: STUDIO.textTertiary,
+                              ...MONO_TEXT,
+                            }}
+                          >
                             {k().prefix}…
                           </Text>
                           <If when={k().revokedAt}>
@@ -541,7 +875,13 @@ export function SettingsScreen(props: { bridge: FlowDockBridge }) {
                             <Pill label="Remote" tone="accent" />
                           </If>
                         </View>
-                        <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
+                        <Text
+                          style={{
+                            fontSize: 11.5,
+                            color: STUDIO.textSecondary,
+                            ...TABULAR_NUMS,
+                          }}
+                        >
                           Scopes: {k().scopes.join(", ")} · Spent today: {k().spentToday}
                           {k().dailyCap > 0 ? `/${k().dailyCap}` : ""} cr
                         </Text>
@@ -549,7 +889,7 @@ export function SettingsScreen(props: { bridge: FlowDockBridge }) {
                       <If when={!k().revokedAt}>
                         <ActionButton
                           label="Revoke"
-                          size="sm"
+                          size="xs"
                           variant="danger"
                           onPress={() => void props.bridge.revokeApiKey(k().id)}
                         />
@@ -561,108 +901,178 @@ export function SettingsScreen(props: { bridge: FlowDockBridge }) {
             </If>
           </View>
 
-          {/* Copyable MCP Config */}
-          <View style={{ gap: 6 }}>
-            <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-              <Text class="text-foreground" style={{ fontSize: 13, fontWeight: "600" }}>
-                MCP Client Config (JSON)
-              </Text>
-              <ActionButton
-                testID="settings-copy-mcp-btn"
-                label="Copy MCP JSON"
-                size="sm"
-                variant="secondary"
-                onPress={() => void copyText(mcpConfigJson(), "MCP JSON config")}
-              />
+          {/* Collapsible MCP Client Config (JSON) */}
+          <View
+            style={{
+              borderTopWidth: 1,
+              borderTopColor: STUDIO.borderSubtle,
+              paddingTop: 12,
+              gap: 8,
+            }}
+          >
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 8,
+                flexWrap: "wrap",
+              }}
+            >
+              <View style={{ gap: 1 }}>
+                <Text style={{ fontSize: 13, fontWeight: "600", color: STUDIO.textPrimary }}>
+                  MCP Client Config (JSON)
+                </Text>
+                <Text style={{ fontSize: 11.5, color: STUDIO.textTertiary }}>
+                  Paste into Claude Desktop, Cursor, or any MCP-compatible agent.
+                </Text>
+              </View>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                <ActionButton
+                  testID="settings-copy-mcp-btn"
+                  label="Copy MCP JSON"
+                  icon="copy"
+                  size="xs"
+                  variant="secondary"
+                  onPress={() => void copyText(mcpConfigJson(), "MCP JSON config")}
+                />
+                <ActionButton
+                  label={showMcpJson() ? "Hide Config" : "Show Config"}
+                  icon={showMcpJson() ? "chevron-down" : "chevron-right"}
+                  size="xs"
+                  variant="ghost"
+                  onPress={() => showMcpJson.update((v) => !v)}
+                />
+              </View>
             </View>
-            <View class="bg-muted border border-border rounded-lg p-3">
-              <Text class="text-foreground" style={{ fontSize: 11 }}>
-                {mcpConfigJson()}
-              </Text>
-            </View>
+            <If when={showMcpJson()}>
+              <View
+                style={{
+                  backgroundColor: STUDIO.mediaMat,
+                  borderWidth: 1,
+                  borderColor: STUDIO.border,
+                  borderRadius: 10,
+                  borderCurve: "continuous",
+                  padding: 12,
+                }}
+              >
+                <Text
+                  style={{
+                    fontSize: 11.5,
+                    lineHeight: 17,
+                    color: STUDIO.accentSoftText,
+                    ...MONO_TEXT,
+                  }}
+                >
+                  {mcpConfigJson()}
+                </Text>
+              </View>
+            </If>
           </View>
         </Card>
 
-        {/* Remote Access & OAuth Grants */}
-        <Card testID="settings-remote-card" style={{ gap: 12 }}>
-          <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-            <View style={{ gap: 2 }}>
-              <Text class="text-foreground" style={{ fontSize: 15, fontWeight: "700" }}>
-                Remote Access (Cloudflare Tunnel)
-              </Text>
-              <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
-                Publish FlowDock MCP over HTTPS for remote agents. Requires Local API enabled.
-              </Text>
-            </View>
-            <Pill
-              label={`State: ${props.bridge.snapshot().api.remote.state}`}
-              tone={
-                props.bridge.snapshot().api.remote.state === "online"
-                  ? "success"
-                  : props.bridge.snapshot().api.remote.state === "error"
-                    ? "danger"
-                    : "neutral"
-              }
-            />
-          </View>
+        {/* 5. Remote Access & OAuth Grants */}
+        <Card testID="settings-remote-card" style={{ gap: 14 }}>
+          <SettingsSectionHeader
+            icon="globe"
+            title="Remote Access (Cloudflare Tunnel)"
+            description="Publish FlowDock MCP over HTTPS for remote agents. Requires Local API enabled."
+            right={
+              <Pill
+                label={`State: ${props.bridge.snapshot().api.remote.state}`}
+                tone={
+                  props.bridge.snapshot().api.remote.state === "online"
+                    ? "success"
+                    : props.bridge.snapshot().api.remote.state === "error"
+                      ? "danger"
+                      : "neutral"
+                }
+                dot
+                pulse={props.bridge.snapshot().api.remote.state === "online"}
+              />
+            }
+          />
 
           <ChipGroup
+            variant="segmented"
             options={REMOTE_MODE_OPTIONS}
             value={remoteMode()}
             onChange={(v) => remoteMode.set(v)}
           />
 
           <If when={remoteMode() !== "off"}>
-            <View style={{ flexDirection: "row", gap: 10, flexWrap: "wrap" }}>
-              <View style={{ width: 140 }}>
-                <Field label="Remote Origin Port">
+            <View
+              style={{
+                display: "grid",
+                gridTemplateColumns: remoteMode() === "named" ? "1fr 1fr" : "1fr",
+                gap: 12,
+              }}
+            >
+              <Field label="Remote Origin Port">
+                <TextInput
+                  value={remotePort()}
+                  onChange={(v) => remotePort.set(v)}
+                  placeholder="47832"
+                />
+              </Field>
+              <If when={remoteMode() === "named"}>
+                <Field label="Hostname">
                   <TextInput
-                    value={remotePort()}
-                    onChange={(v) => remotePort.set(v)}
-                    placeholder="47832"
+                    value={remoteHostname()}
+                    onChange={(v) => remoteHostname.set(v)}
+                    placeholder="flow.example.com"
                   />
                 </Field>
-              </View>
-              <If when={remoteMode() === "named"}>
-                <View style={{ flex: 1, minWidth: 200 }}>
-                  <Field label="Hostname">
-                    <TextInput
-                      value={remoteHostname()}
-                      onChange={(v) => remoteHostname.set(v)}
-                      placeholder="flow.example.com"
-                    />
-                  </Field>
-                </View>
-                <View style={{ flex: 1, minWidth: 200 }}>
-                  <Field
-                    label="Tunnel Token"
-                    hint={
-                      props.bridge.snapshot().api.remote.hasToken
-                        ? `Stored (${props.bridge.snapshot().api.remote.tokenHint ?? "saved"})`
-                        : "Stored securely in Keychain"
-                    }
-                  >
-                    <TextInput
-                      value={remoteToken()}
-                      onChange={(v) => remoteToken.set(v)}
-                      placeholder="Cloudflare tunnel token"
-                      masked
-                    />
-                  </Field>
-                </View>
               </If>
             </View>
+            <If when={remoteMode() === "named"}>
+              <Field
+                label="Tunnel Token"
+                hint={
+                  props.bridge.snapshot().api.remote.hasToken
+                    ? `Stored (${props.bridge.snapshot().api.remote.tokenHint ?? "saved"})`
+                    : "Stored securely in Keychain"
+                }
+              >
+                <TextInput
+                  value={remoteToken()}
+                  onChange={(v) => remoteToken.set(v)}
+                  placeholder="Cloudflare tunnel token"
+                  masked
+                />
+              </Field>
+            </If>
           </If>
 
           <If when={props.bridge.snapshot().api.remote.url}>
             {(url) => (
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                <Text class="text-foreground" style={{ fontSize: 12, flex: 1 }}>
-                  Public URL: {url()}
+              <View
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: 10,
+                  backgroundColor: STUDIO.inputBg,
+                  borderRadius: 10,
+                  paddingHorizontal: 12,
+                  paddingVertical: 9,
+                  borderWidth: 1,
+                  borderColor: STUDIO.tones.success.border,
+                }}
+              >
+                <Text
+                  style={{
+                    fontSize: 12,
+                    color: STUDIO.tones.success.fg,
+                    flex: 1,
+                    ...MONO_TEXT,
+                  }}
+                >
+                  {url()}
                 </Text>
                 <ActionButton
                   label="Copy URL"
-                  size="sm"
+                  icon="copy"
+                  size="xs"
                   variant="secondary"
                   onPress={() => void copyText(url(), "Remote URL")}
                 />
@@ -681,31 +1091,60 @@ export function SettingsScreen(props: { bridge: FlowDockBridge }) {
           </View>
 
           {/* OAuth Grants */}
-          <View class="border-t border-border" style={{ paddingTop: 10, gap: 6 }}>
-            <Text class="text-foreground" style={{ fontSize: 13, fontWeight: "600" }}>
+          <View
+            style={{
+              borderTopWidth: 1,
+              borderTopColor: STUDIO.borderSubtle,
+              paddingTop: 12,
+              gap: 8,
+            }}
+          >
+            <Text
+              style={{
+                fontSize: 13,
+                fontWeight: "600",
+                color: STUDIO.textPrimary,
+                ...TABULAR_NUMS,
+              }}
+            >
               OAuth Grants ({props.bridge.snapshot().api.grants.length})
             </Text>
             <If
               when={props.bridge.snapshot().api.grants.length > 0}
               else={
-                <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
+                <Text style={{ fontSize: 12, color: STUDIO.textTertiary }}>
                   No active remote OAuth grants.
                 </Text>
               }
             >
-              <Each of={props.bridge.snapshot().api.grants} key={(g) => g.id}>
-                {(g) => (
-                  <View class="bg-muted rounded-lg px-3 py-2" style={{ gap: 2 }}>
-                    <Text class="text-foreground" style={{ fontSize: 12, fontWeight: "600" }}>
-                      {g().clientName} ({g().redirectHost})
-                    </Text>
-                    <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
-                      Key: {g().keyName} · Scopes: {g().scopes.join(", ")} · Created{" "}
-                      {formatTimeAgo(g().createdAt)}
-                    </Text>
-                  </View>
-                )}
-              </Each>
+              <View style={{ gap: 0 }}>
+                <Each of={props.bridge.snapshot().api.grants} key={(g) => g.id}>
+                  {(g, idx) => (
+                    <View
+                      style={{
+                        paddingVertical: 9,
+                        borderTopWidth: idx() === 0 ? 0 : 1,
+                        borderTopColor: STUDIO.borderSubtle,
+                        gap: 2,
+                      }}
+                    >
+                      <Text
+                        style={{
+                          fontSize: 12.5,
+                          fontWeight: "600",
+                          color: STUDIO.textPrimary,
+                        }}
+                      >
+                        {g().clientName} ({g().redirectHost})
+                      </Text>
+                      <Text style={{ fontSize: 11.5, color: STUDIO.textSecondary }}>
+                        Key: {g().keyName} · Scopes: {g().scopes.join(", ")} · Created{" "}
+                        {formatTimeAgo(g().createdAt)}
+                      </Text>
+                    </View>
+                  )}
+                </Each>
+              </View>
             </If>
           </View>
         </Card>
@@ -716,7 +1155,7 @@ export function SettingsScreen(props: { bridge: FlowDockBridge }) {
         testID="create-api-key-modal"
         open={keyModalOpen()}
         title="Create API Key"
-        subtitle="Generate a bearer token for local or remote MCP / REST clients."
+        subtitle="Generate a scoped bearer token for local or remote MCP / REST clients."
         onClose={() => keyModalOpen.set(false)}
         footer={
           <View style={{ flexDirection: "row", gap: 8 }}>
@@ -728,6 +1167,7 @@ export function SettingsScreen(props: { bridge: FlowDockBridge }) {
             <ActionButton
               testID="create-api-key-submit-btn"
               label="Create Key"
+              icon="plus"
               variant="primary"
               loading={props.bridge.busy() === "api:key"}
               onPress={() => void submitCreateKey()}
@@ -735,7 +1175,7 @@ export function SettingsScreen(props: { bridge: FlowDockBridge }) {
           </View>
         }
       >
-        <View style={{ gap: 12 }}>
+        <View style={{ gap: 14 }}>
           <Field label="Key Name">
             <TextInput
               testID="api-key-name-input"
@@ -745,23 +1185,40 @@ export function SettingsScreen(props: { bridge: FlowDockBridge }) {
             />
           </Field>
           <Field label="Scopes">
-            <View style={{ flexDirection: "row", gap: 6 }}>
+            <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap" }}>
               <Each of={ALL_SCOPES} key={(sc) => sc}>
                 {(sc) => {
                   const on = () => keyScopes().includes(sc());
                   return (
                     <Button
                       onPress={() => toggleScope(sc())}
-                      class={`px-3 py-1.5 rounded-lg border ${
-                        on() ? "bg-primary border-primary" : "bg-secondary border-border"
-                      }`}
+                      style={{
+                        flexDirection: "row",
+                        alignItems: "center",
+                        gap: 6,
+                        paddingHorizontal: 11,
+                        paddingVertical: 6,
+                        borderRadius: 8,
+                        borderCurve: "continuous",
+                        backgroundColor: on() ? STUDIO.accentTintBg : STUDIO.inputBg,
+                        borderWidth: 1,
+                        borderColor: on() ? STUDIO.borderAccent : STUDIO.border,
+                        cursor: "pointer",
+                        ...SMOOTH_TRANSITION,
+                      }}
                     >
                       <Text
-                        class={on() ? "text-primary-foreground" : "text-secondary-foreground"}
-                        style={{ fontSize: 12, fontWeight: "600" }}
+                        style={{
+                          fontSize: 12,
+                          fontWeight: "600",
+                          color: on() ? STUDIO.accentSoftText : STUDIO.textSecondary,
+                        }}
                       >
                         {sc()}
                       </Text>
+                      <If when={on()}>
+                        <Icon name="check" size={11} color={STUDIO.accentBright} />
+                      </If>
                     </Button>
                   );
                 }}
@@ -775,11 +1232,19 @@ export function SettingsScreen(props: { bridge: FlowDockBridge }) {
               placeholder="200"
             />
           </Field>
-          <ToggleSwitch
-            checked={keyRemote()}
-            onChange={(v) => keyRemote.set(v)}
-            label="Allow use over Remote Access tunnel"
-          />
+          <View
+            style={{
+              borderTopWidth: 1,
+              borderTopColor: STUDIO.borderSubtle,
+            }}
+          >
+            <ToggleRow
+              first
+              checked={keyRemote()}
+              onChange={(v) => keyRemote.set(v)}
+              label="Allow use over Remote Access tunnel"
+            />
+          </View>
         </View>
       </ModalDialog>
 
@@ -789,26 +1254,76 @@ export function SettingsScreen(props: { bridge: FlowDockBridge }) {
         title="API Audit Log"
         subtitle={`${auditLogs().length} recent requests`}
         onClose={() => auditOpen.set(false)}
-        width={620}
+        width={640}
       >
-        <Scroll style={{ maxHeight: 360 }} contentStyle={{ gap: 6 }}>
+        <Scroll style={{ maxHeight: 380 }} contentStyle={{ gap: 6 }}>
           <If
             when={auditLogs().length > 0}
             else={
-              <Text class="text-muted-foreground" style={{ fontSize: 12 }}>
-                No API requests recorded yet.
-              </Text>
+              <View
+                style={{
+                  padding: 20,
+                  borderRadius: 10,
+                  backgroundColor: STUDIO.inputBg,
+                  borderWidth: 1,
+                  borderColor: STUDIO.borderSubtle,
+                  alignItems: "center",
+                }}
+              >
+                <Text style={{ fontSize: 12.5, color: STUDIO.textTertiary }}>
+                  No API requests recorded yet.
+                </Text>
+              </View>
             }
           >
             <Each of={auditLogs()} key={(r, idx) => `${r.ts}-${idx}`}>
               {(r) => (
-                <View class="bg-muted rounded-md px-3 py-2" style={{ flexDirection: "row", justifyContent: "space-between", gap: 8 }}>
-                  <Text class="text-foreground" style={{ fontSize: 11, flex: 1 }}>
+                <View
+                  style={{
+                    backgroundColor: STUDIO.inputBg,
+                    borderRadius: 9,
+                    borderWidth: 1,
+                    borderColor: STUDIO.borderSubtle,
+                    paddingHorizontal: 11,
+                    paddingVertical: 8,
+                    flexDirection: "row",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 10,
+                  }}
+                >
+                  <Text
+                    style={{
+                      fontSize: 11.5,
+                      color: STUDIO.textPrimary,
+                      flex: 1,
+                      numberOfLines: 1,
+                      ...MONO_TEXT,
+                    }}
+                  >
                     {r().method} {r().route} ({r().transport})
                   </Text>
-                  <Text class="text-muted-foreground" style={{ fontSize: 11 }}>
-                    {r().status} · {r().ms}ms · {formatTimeAgo(r().ts)}
-                  </Text>
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                    <Pill
+                      label={String(r().status)}
+                      tone={
+                        r().status >= 500
+                          ? "danger"
+                          : r().status >= 400
+                            ? "warn"
+                            : "success"
+                      }
+                    />
+                    <Text
+                      style={{
+                        fontSize: 11,
+                        color: STUDIO.textSecondary,
+                        ...TABULAR_NUMS,
+                      }}
+                    >
+                      {r().ms}ms · {formatTimeAgo(r().ts)}
+                    </Text>
+                  </View>
                 </View>
               )}
             </Each>
@@ -820,11 +1335,13 @@ export function SettingsScreen(props: { bridge: FlowDockBridge }) {
       <ModalDialog
         open={guideMarkdown() !== null}
         title="FlowDock Agent Guide"
+        subtitle="Quickstart instructions for connecting external AI agents to FlowDock MCP & REST."
         onClose={() => guideMarkdown.set(null)}
-        width={600}
+        width={620}
         footer={
           <ActionButton
             label="Copy Markdown"
+            icon="copy"
             variant="primary"
             onPress={() => {
               const md = guideMarkdown();
@@ -833,9 +1350,24 @@ export function SettingsScreen(props: { bridge: FlowDockBridge }) {
           />
         }
       >
-        <Scroll style={{ maxHeight: 340 }}>
-          <View class="bg-muted rounded-lg p-3">
-            <Text class="text-foreground" style={{ fontSize: 12 }}>
+        <Scroll style={{ maxHeight: 360 }}>
+          <View
+            style={{
+              backgroundColor: STUDIO.mediaMat,
+              borderRadius: 10,
+              borderWidth: 1,
+              borderColor: STUDIO.border,
+              padding: 14,
+            }}
+          >
+            <Text
+              style={{
+                fontSize: 11.5,
+                lineHeight: 18,
+                color: STUDIO.textPrimary,
+                ...MONO_TEXT,
+              }}
+            >
               {guideMarkdown() ?? ""}
             </Text>
           </View>
