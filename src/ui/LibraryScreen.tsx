@@ -1397,10 +1397,10 @@ export function LibraryScreen(props: {
                                   }}
                                   style={{
                                     position: "absolute",
-                                    left: `${(seg().xPm / 10).toFixed(1)}%`,
-                                    top: `${(seg().yPm / 10).toFixed(1)}%`,
-                                    width: `${(seg().wPm / 10).toFixed(1)}%`,
-                                    height: `${(seg().hPm / 10).toFixed(1)}%`,
+                                    left: `${Math.round(seg().xPm) / 10}%`,
+                                    top: `${Math.round(seg().yPm) / 10}%`,
+                                    width: `${Math.round(seg().wPm) / 10}%`,
+                                    height: `${Math.round(seg().hPm) / 10}%`,
                                     borderRadius: 6,
                                     borderWidth: isSel() ? 2 : 1,
                                     borderColor: isSel()
@@ -1467,10 +1467,10 @@ export function LibraryScreen(props: {
                                   testID="nb3-spatial-preview-box"
                                   style={{
                                     position: "absolute",
-                                    left: `${(cx - newW / 2).toFixed(1)}%`,
-                                    top: `${(cy - newH / 2).toFixed(1)}%`,
-                                    width: `${newW.toFixed(1)}%`,
-                                    height: `${newH.toFixed(1)}%`,
+                                    left: `${Math.round((cx - newW / 2) * 10) / 10}%`,
+                                    top: `${Math.round((cy - newH / 2) * 10) / 10}%`,
+                                    width: `${Math.round(newW * 10) / 10}%`,
+                                    height: `${Math.round(newH * 10) / 10}%`,
                                     borderRadius: 6,
                                     borderWidth: 2,
                                     borderStyle: "dashed",
