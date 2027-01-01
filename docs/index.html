@@ -158,20 +158,18 @@
         <h2 class="section-title" data-i18n="qs.title">Up and running in two minutes</h2>
         <div class="grid-2">
           <div class="card">
-            <h3 data-i18n="qs.buildTitle">1. Build &amp; launch on macOS</h3>
+            <h3 data-i18n="qs.buildTitle">1. Install or launch on macOS</h3>
             <div class="code-block">
               <div class="code-head">
                 <span>zsh</span>
                 <button class="copy-btn" data-copy>Copy</button>
               </div>
-              <pre><code>git clone https://github.com/Cluas/flowdock.git
-cd flowdock
+              <pre><code># Install via Homebrew (macOS 14+ Apple Silicon)
+brew install --cask cluas/tap/flowdock
 
-# Run native macOS app
-nsh run --target macos
-
-# Build signed Release FlowDock.app
-bash scripts/build-app.sh</code></pre>
+# Or build from source
+git clone https://github.com/Cluas/flowdock.git
+cd flowdock &amp;&amp; nsh run --target macos</code></pre>
             </div>
           </div>
 

@@ -139,3 +139,41 @@ jobs:
           files: |
             ${{ steps.package.outputs.dmg }}
             ${{ steps.package.outputs.dmg }}.sha256
+
+  update-homebrew-tap:
+    needs: build-release
+    runs-on: ubuntu-latest
+    env:
+      TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_GITHUB_TOKEN }}
+    steps:
+      - name: Skip if tap token is not configured
+        if: env.TAP_TOKEN == ''
+        run: echo "HOMEBREW_TAP_GITHUB_TOKEN is not set; skipping automatic Homebrew tap update."
+
+      - uses: actions/checkout@v4
+        if: env.TAP_TOKEN != ''
+
+      - uses: actions/checkout@v4
+        if: env.TAP_TOKEN != ''
+        with:
+          repository: ${{ vars.HOMEBREW_TAP_REPO || 'Cluas/homebrew-tap' }}
+          token: ${{ env.TAP_TOKEN }}
+          path: tap-repo
+
+      - name: Render and push Casks/flowdock.rb
+        if: env.TAP_TOKEN != ''
+        run: |
+          VERSION="${{ needs.build-release.outputs.version }}"
+          SHA="${{ needs.build-release.outputs.sha256 }}"
+          mkdir -p tap-repo/Casks
+          sed -E -e "s|^[[:space:]]*version \"[^\"]+\"|  version \"${VERSION}\"|" \
+              -e "s|^[[:space:]]*sha256 .*|  sha256 \"${SHA}\"|" \
+              packaging/homebrew/flowdock.rb > tap-repo/Casks/flowdock.rb
+          cd tap-repo
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Casks/flowdock.rb
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(cask): update flowdock to ${VERSION}"
+            git push
+          fi

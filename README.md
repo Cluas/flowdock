@@ -43,9 +43,15 @@ It's for you if you create heavily with Google Flow, manage multiple accounts/pr
 
 ## Quick start
 
-### 1. Run the macOS app
+### 1. Install or run the macOS app
 
-Download the latest `FlowDock.app` from [Releases](https://github.com/Cluas/flowdock/releases), or build from source on macOS 14+ (Apple Silicon or Intel):
+Install with Homebrew on macOS 14+ (Apple Silicon):
+
+```sh
+brew install --cask cluas/tap/flowdock
+```
+
+Or download `FlowDock.dmg` directly from [Releases](https://github.com/Cluas/flowdock/releases), or build from source:
 
 ```sh
 git clone https://github.com/Cluas/flowdock.git

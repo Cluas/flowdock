@@ -43,7 +43,13 @@ Google Flow 的强大能力被锁在浏览器标签页里——多账号互相�
 
 ### 1. 安装或源码运行
 
-前往 [Releases](https://github.com/Cluas/flowdock/releases) 下载最新 `FlowDock.app`，或在 macOS 14+ 上从源码构建：
+在 macOS 14+（Apple Silicon）上通过 Homebrew 一键安装：
+
+```sh
+brew install --cask cluas/tap/flowdock
+```
+
+也可以前往 [Releases](https://github.com/Cluas/flowdock/releases) 直接下载 DMG，或从源码构建：
 
 ```sh
 git clone https://github.com/Cluas/flowdock.git
