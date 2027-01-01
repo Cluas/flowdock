@@ -705,7 +705,30 @@ impl StudioService {
             settings.browser_engine,
             Some(&self.cef_host),
         )
-        .await
+        .await?;
+        if mode == ChromeMode::Control
+            && profile.session.state == SessionState::SignedIn
+            && profile.flow.credits.is_none()
+            && !self.queue.view().active.contains_key(profile_id)
+        {
+            let store_c = self.store.clone();
+            let runtimes_c = self.runtimes.clone();
+            let events_c = self.events.clone();
+            let pid = profile_id.to_string();
+            let chrome_override = settings.chrome_path.clone();
+            tokio::spawn(async move {
+                let _ = crate::runtime::probe_profile_credits(
+                    &store_c,
+                    &runtimes_c,
+                    &events_c,
+                    &pid,
+                    &udir,
+                    chrome_override.as_deref(),
+                )
+                .await;
+            });
+        }
+        Ok(())
     }
 
     pub async fn take_over_browser(
@@ -870,7 +893,26 @@ impl StudioService {
 
     pub async fn refresh_session(&self, profile_id: &str) -> Result<SessionState, FlowDockError> {
         let udir = self.data_dir.join("profiles").join(profile_id);
-        refresh_profile_session(&self.store, &self.runtimes, &self.events, profile_id, &udir).await
+        let state =
+            refresh_profile_session(&self.store, &self.runtimes, &self.events, profile_id, &udir)
+                .await?;
+        if state == SessionState::SignedIn && !self.queue.view().active.contains_key(profile_id) {
+            let chrome_override = self
+                .store
+                .get_settings()
+                .ok()
+                .and_then(|s| s.chrome_path);
+            let _ = crate::runtime::probe_profile_credits(
+                &self.store,
+                &self.runtimes,
+                &self.events,
+                profile_id,
+                &udir,
+                chrome_override.as_deref(),
+            )
+            .await;
+        }
+        Ok(state)
     }
 
     pub async fn capture_frame(&self, profile_id: &str) -> Option<FrameSnapshot> {

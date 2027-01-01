@@ -3949,9 +3949,140 @@ pub async fn probe_image_segments(
     }
 }
 
+/// Parses a non-negative credit count from UI text or aria-label snippets
+/// (e.g. `"9,706 credits"`, `"1,200 AI credits"`, `"4,500 积分"`, `"2,400 クレジット"`, `"Credits: 850"`).
+pub fn parse_credits_from_text(raw: &str) -> Option<i64> {
+    static CREDITS_AFTER_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)\b(\d{1,3}(?:,\d{3})+|\d{1,7})\s*(?:ai\s+)?(?:credits?|cr\b|积分|積分|クレジット|点数|點數)").unwrap()
+    });
+    static CREDITS_BEFORE_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)(?:ai\s+)?(?:credits?|积分|積分|クレジット)\s*[:：]?\s*(\d{1,3}(?:,\d{3})+|\d{1,7})\b").unwrap()
+    });
+    let parse_num = |s: &str| -> Option<i64> {
+        let cleaned: String = s.chars().filter(|c| c.is_ascii_digit()).collect();
+        let n = cleaned.parse::<i64>().ok()?;
+        (0..=100_000_000).contains(&n).then_some(n)
+    };
+    if let Some(cap) = CREDITS_AFTER_RE.captures(raw)
+        && let Some(n) = parse_num(&cap[1])
+    {
+        return Some(n);
+    }
+    if let Some(cap) = CREDITS_BEFORE_RE.captures(raw)
+        && let Some(n) = parse_num(&cap[1])
+    {
+        return Some(n);
+    }
+    None
+}
+
+/// Lightweight 0-credit probe that opens `flow.google.com/` in a controlled tab,
+/// captures the `nzlxg` credits RPC (falling back to read-only header DOM inspection),
+/// and returns the account's current credit balance without triggering any mutation.
+pub async fn probe_account_credits(
+    tab: &TabControl,
+    timeout_ms: u64,
+) -> Result<Option<i64>, FlowError> {
+    const DOM_CREDITS_JS: &str = r#"(() => {
+        const href = String(location.href || "");
+        if (/accounts\.google\.com/i.test(href)) {
+            return { signedOut: true, texts: [] };
+        }
+        const seen = new Set();
+        const texts = [];
+        const add = (s) => {
+            const t = String(s || "").replace(/\s+/g, " ").trim();
+            if (t && t.length <= 120 && !seen.has(t)) {
+                seen.add(t);
+                texts.push(t);
+            }
+        };
+        const nodes = document.querySelectorAll(
+            'header button, header a, header [role="button"], header [aria-label], nav [aria-label], [aria-label*="credit" i], [aria-label*="积分"], [aria-label*="積分"], [aria-label*="クレジット"], [data-testid*="credit" i]'
+        );
+        for (const el of nodes) {
+            const r = el.getBoundingClientRect();
+            if (r.width === 0 && r.height === 0) continue;
+            add(el.getAttribute("aria-label"));
+            add(el.getAttribute("title"));
+            add(el.textContent);
+            if (texts.length >= 40) break;
+        }
+        return { signedOut: false, texts };
+    })()"#;
+
+    tab.enable_network().await?;
+    let mut resp_rx = tab.subscribe_responses();
+    tab.navigate("https://flow.google.com/", flowdock_chrome::NAV_REPLY_MS)
+        .await?;
+
+    let deadline =
+        tokio::time::Instant::now() + Duration::from_millis(timeout_ms.clamp(4_000, 30_000));
+    let mut dom_tick = tokio::time::interval(Duration::from_millis(1200));
+    dom_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let started = tokio::time::Instant::now();
+
+    let result = loop {
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            break Ok(None);
+        }
+        let rem = deadline.saturating_duration_since(now);
+        tokio::select! {
+            recv = tokio::time::timeout(rem, resp_rx.recv()) => {
+                match recv {
+                    Ok(Ok(ObservedResponse { url, body, .. })) => {
+                        if !is_batch_execute(&url) {
+                            continue;
+                        }
+                        if let Some(c) = parse_batch_execute(&body).iter().find_map(credits_from) {
+                            break Ok(Some(c));
+                        }
+                    }
+                    Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => continue,
+                    Ok(Err(tokio::sync::broadcast::error::RecvError::Closed)) => break Ok(None),
+                    Err(_) => break Ok(None),
+                }
+            }
+            _ = dom_tick.tick() => {
+                if started.elapsed() < Duration::from_millis(2200) {
+                    continue;
+                }
+                if let Ok(val) = tab.evaluate(DOM_CREDITS_JS).await {
+                    if val.get("signedOut").and_then(Value::as_bool) == Some(true) {
+                        break Ok(None);
+                    }
+                    if let Some(arr) = val.get("texts").and_then(Value::as_array)
+                        && let Some(c) = arr
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .find_map(parse_credits_from_text)
+                    {
+                        break Ok(Some(c));
+                    }
+                }
+            }
+        }
+    };
+
+    tab.dispose();
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_credits_from_multilingual_dom_snippets() {
+        assert_eq!(parse_credits_from_text("9,706 credits"), Some(9706));
+        assert_eq!(parse_credits_from_text("1,200 AI credits remaining"), Some(1200));
+        assert_eq!(parse_credits_from_text("4,500 积分"), Some(4500));
+        assert_eq!(parse_credits_from_text("2,400 クレジット"), Some(2400));
+        assert_eq!(parse_credits_from_text("Credits: 850"), Some(850));
+        assert_eq!(parse_credits_from_text("0 credits"), Some(0));
+        assert_eq!(parse_credits_from_text("New project 2027"), None);
+    }
 
     #[test]
     fn nb3_helpers_handle_variants_alpha_and_segment_matching() {

@@ -57,6 +57,7 @@ pub struct ProfileRuntime {
     pub error: Option<String>,
     pub parked: bool,
     pub resting: bool,
+    pub probing_credits: bool,
     pub last_used_at: i64,
     pub forwarder: Option<Arc<Forwarder>>,
     pub chrome: Option<ActiveChrome>,
@@ -77,6 +78,7 @@ impl ProfileRuntime {
             error: None,
             parked: false,
             resting: false,
+            probing_credits: false,
             last_used_at: chrono::Utc::now().timestamp_millis(),
             forwarder: None,
             chrome: None,
@@ -624,12 +626,13 @@ async fn cleanup_after_exit(
     user_data_dir: &Path,
     expected_run_id: u64,
 ) {
-    let fwd = {
+    let (was_plain, fwd) = {
         let mut map = runtimes.lock().unwrap();
         if let Some(rt) = map.get_mut(profile_id) {
             if rt.run_id != expected_run_id {
                 return;
             }
+            let was_plain = rt.mode == Some(ChromeMode::Plain);
             rt.state = ChromeState::Stopped;
             rt.mode = None;
             rt.engine = None;
@@ -639,11 +642,12 @@ async fn cleanup_after_exit(
             rt.chrome = None;
             rt.parked = false;
             rt.last_frame = None;
-            if rt.resting {
+            let fwd = if rt.resting {
                 None
             } else {
                 rt.forwarder.take()
-            }
+            };
+            (was_plain, fwd)
         } else {
             return;
         }
@@ -651,8 +655,10 @@ async fn cleanup_after_exit(
     if let Some(f) = fwd {
         let _ = f.close().await;
     }
+    let mut detected_signed_in = false;
     if let Ok(cookies) = read_cookie_names(user_data_dir, chrono::Utc::now().timestamp_millis()) {
         let session_state = infer_session_from_cookies(cookies.as_deref());
+        detected_signed_in = session_state == SessionState::SignedIn;
         let _ = store.set_session(
             profile_id,
             session_state,
@@ -660,6 +666,171 @@ async fn cleanup_after_exit(
         );
     }
     let _ = events.send(ServiceEvent::SnapshotChanged);
+    if was_plain && detected_signed_in {
+        spawn_background_credit_probe(store, runtimes, events, profile_id, user_data_dir);
+    }
+}
+
+fn spawn_background_credit_probe(
+    store: &Arc<Store>,
+    runtimes: &Arc<Mutex<HashMap<String, ProfileRuntime>>>,
+    events: &broadcast::Sender<ServiceEvent>,
+    profile_id: &str,
+    user_data_dir: &Path,
+) {
+    let store_c = store.clone();
+    let runtimes_c = runtimes.clone();
+    let events_c = events.clone();
+    let pid = profile_id.to_string();
+    let udir = user_data_dir.to_path_buf();
+    tokio::spawn(async move {
+        // Brief grace period so Plain Chrome finishes flushing its Cookies SQLite WAL.
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        let chrome_override = store_c
+            .get_settings()
+            .ok()
+            .and_then(|s| s.chrome_path);
+        let _ = probe_profile_credits(
+            &store_c,
+            &runtimes_c,
+            &events_c,
+            &pid,
+            &udir,
+            chrome_override.as_deref(),
+        )
+        .await;
+    });
+}
+
+/// Silently opens (or reuses) a controlled Chrome session on the profile's signed-in
+/// user_data_dir, reads the Flow credit balance (0 credits spent), persists it, and
+/// stops the temporary browser if it was spawned exclusively for this probe.
+pub async fn probe_profile_credits(
+    store: &Arc<Store>,
+    runtimes: &Arc<Mutex<HashMap<String, ProfileRuntime>>>,
+    events: &broadcast::Sender<ServiceEvent>,
+    profile_id: &str,
+    user_data_dir: &Path,
+    chrome_override: Option<&str>,
+) -> Result<Option<i64>, FlowDockError> {
+    let Some(profile) = store.get_profile(profile_id)? else {
+        return Ok(None);
+    };
+    if profile.session.state != SessionState::SignedIn {
+        return Ok(None);
+    }
+    if !locate_chrome(chrome_override).found {
+        return Ok(None);
+    }
+
+    let existing_sess = {
+        let mut map = runtimes.lock().unwrap();
+        let rt = map
+            .entry(profile_id.to_string())
+            .or_insert_with(|| ProfileRuntime::new(profile_id.to_string()));
+        if rt.probing_credits {
+            return Ok(None);
+        }
+        match (&rt.state, &rt.chrome) {
+            (ChromeState::Running, Some(ActiveChrome::Control(s))) => {
+                rt.probing_credits = true;
+                Some(s.clone())
+            }
+            (ChromeState::Stopped | ChromeState::Error, _) => {
+                rt.probing_credits = true;
+                None
+            }
+            // Do not interfere with Plain sign-in windows, CEF, or transitioning states.
+            _ => return Ok(None),
+        }
+    };
+
+    struct ProbeGuard {
+        runtimes: Arc<Mutex<HashMap<String, ProfileRuntime>>>,
+        events: broadcast::Sender<ServiceEvent>,
+        profile_id: String,
+    }
+    impl Drop for ProbeGuard {
+        fn drop(&mut self) {
+            if let Ok(mut map) = self.runtimes.lock()
+                && let Some(rt) = map.get_mut(&self.profile_id)
+            {
+                rt.probing_credits = false;
+            }
+            let _ = self.events.send(ServiceEvent::SnapshotChanged);
+        }
+    }
+    let _guard = ProbeGuard {
+        runtimes: runtimes.clone(),
+        events: events.clone(),
+        profile_id: profile_id.to_string(),
+    };
+
+    let (sess, started_temp) = match existing_sess {
+        Some(s) => (s, false),
+        None => {
+            launch_chrome_for_profile(
+                store,
+                runtimes,
+                events,
+                &profile,
+                user_data_dir,
+                ChromeMode::Control,
+                "https://flow.google.com/",
+                true,
+                chrome_override,
+                BrowserEngine::Chrome,
+                None,
+            )
+            .await?;
+            let spawned = {
+                let map = runtimes.lock().unwrap();
+                match map.get(profile_id).and_then(|r| r.chrome.as_ref()) {
+                    Some(ActiveChrome::Control(s)) => Some(s.clone()),
+                    _ => None,
+                }
+            };
+            match spawned {
+                Some(s) => (s, true),
+                None => return Ok(None),
+            }
+        }
+    };
+
+    let tab_res = {
+        let g = sess.lock().await;
+        g.work_tab(|u| u.starts_with(flowdock_flow::FLOW_ORIGIN), "https://flow.google.com/")
+            .await
+    };
+    let credits = match tab_res {
+        Ok(ch) => {
+            let tab = flowdock_chrome::TabControl::new(ch);
+            flowdock_flow::probe_account_credits(&tab, 18_000)
+                .await
+                .ok()
+                .flatten()
+        }
+        Err(_) => None,
+    };
+
+    if let Some(c) = credits {
+        let _ = store.set_flow_credits(profile_id, c, chrono::Utc::now().timestamp_millis());
+        let _ = events.send(ServiceEvent::SnapshotChanged);
+    }
+
+    if started_temp {
+        let still_agent_managed = {
+            let map = runtimes.lock().unwrap();
+            map.get(profile_id)
+                .is_some_and(|r| r.control_mode == ControlMode::AgentManaged)
+        };
+        if still_agent_managed {
+            let _ = stop_chrome_for_profile(store, runtimes, events, profile_id, user_data_dir)
+                .await;
+        }
+    }
+
+    Ok(credits)
 }
 
 pub async fn close_resting_forwarder(
@@ -700,7 +871,7 @@ pub async fn stop_chrome_with_options(
     user_data_dir: &Path,
     keep_forwarder: bool,
 ) -> Result<(), FlowDockError> {
-    let (chrome, fwd) = {
+    let (was_plain, chrome, fwd) = {
         let mut map = runtimes.lock().unwrap();
         let Some(rt) = map.get_mut(profile_id) else {
             return Ok(());
@@ -708,13 +879,14 @@ pub async fn stop_chrome_with_options(
         if rt.state == ChromeState::Stopped {
             return Ok(());
         }
+        let was_plain = rt.mode == Some(ChromeMode::Plain);
         rt.state = ChromeState::Stopping;
         let f = if keep_forwarder {
             None
         } else {
             rt.forwarder.take()
         };
-        (rt.chrome.take(), f)
+        (was_plain, rt.chrome.take(), f)
     };
     let _ = events.send(ServiceEvent::SnapshotChanged);
 
@@ -748,8 +920,10 @@ pub async fn stop_chrome_with_options(
             rt.last_frame = None;
         }
     }
+    let mut detected_signed_in = false;
     if let Ok(cookies) = read_cookie_names(user_data_dir, chrono::Utc::now().timestamp_millis()) {
         let session_state = infer_session_from_cookies(cookies.as_deref());
+        detected_signed_in = session_state == SessionState::SignedIn;
         let _ = store.set_session(
             profile_id,
             session_state,
@@ -757,6 +931,9 @@ pub async fn stop_chrome_with_options(
         );
     }
     let _ = events.send(ServiceEvent::SnapshotChanged);
+    if was_plain && detected_signed_in {
+        spawn_background_credit_probe(store, runtimes, events, profile_id, user_data_dir);
+    }
     Ok(())
 }
 

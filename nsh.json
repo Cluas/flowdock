@@ -1,7 +1,7 @@
 {
   "name": "FlowDock",
   "id": "com.flowdock.app",
-  "version": "0.3.0",
-  "build": 3,
+  "version": "0.3.1",
+  "build": 4,
   "rust": "."
 }

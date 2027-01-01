@@ -78,7 +78,15 @@ impl QueueHost for ServiceQueueHost {
             .get(profile_id)
             .map(|r| r.control_mode)
             .unwrap_or(flowdock_domain::ControlMode::AgentManaged);
+        let probing_credits = map.get(profile_id).is_some_and(|r| r.probing_credits);
         drop(map);
+
+        if probing_credits {
+            return Readiness::NotReady {
+                reason: "Checking account credits".into(),
+                can_start: false,
+            };
+        }
 
         if control_mode != flowdock_domain::ControlMode::AgentManaged {
             return Readiness::NotReady {

@@ -486,10 +486,27 @@ pub fn is_media_ready(m: Option<&MediaState>, kind: FlowKind) -> bool {
 
 /// Extracts remaining credits from a Flow `batchexecute` frame if reported.
 pub fn credits_from(frame: &RpcFrame) -> Option<i64> {
+    fn first_credit_int(v: &Value, depth: usize) -> Option<i64> {
+        if depth > 4 {
+            return None;
+        }
+        if let Some(n) = v.as_i64() {
+            // Reject negative numbers and epoch timestamps (> 100M).
+            return (0..=100_000_000).contains(&n).then_some(n);
+        }
+        if let Some(arr) = v.as_array() {
+            for item in arr {
+                if let Some(found) = first_credit_int(item, depth + 1) {
+                    return Some(found);
+                }
+            }
+        }
+        None
+    }
+
     let arr = frame.data.as_array()?;
     if frame.rpc == CREDITS_RPC {
-        let v = arr.first()?.as_i64()?;
-        return (v >= 0).then_some(v);
+        return first_credit_int(&frame.data, 0);
     }
     if arr.first().is_some_and(Value::is_null)
         && (is_submit_rpc(&frame.rpc) || is_status_rpc(&frame.rpc))
@@ -679,6 +696,16 @@ mod tests {
         assert_eq!(media[0].status, Some(STATUS_PENDING));
         assert!(!is_finished_status(media[0].status));
         assert!(!is_failed_status(media[0].status));
+
+        // Verify resilient nzlxg credit shapes (flat, leading null, nested, and timestamp skipping)
+        let flat = RpcFrame { rpc: CREDITS_RPC.into(), data: serde_json::json!([9706]), error: None };
+        let leading_null = RpcFrame { rpc: CREDITS_RPC.into(), data: serde_json::json!([null, 1250, "PRO"]), error: None };
+        let nested = RpcFrame { rpc: CREDITS_RPC.into(), data: serde_json::json!([[4500, "ULTRA"]]), error: None };
+        let with_ts = RpcFrame { rpc: CREDITS_RPC.into(), data: serde_json::json!([1798742322057_i64, 800]), error: None };
+        assert_eq!(credits_from(&flat), Some(9706));
+        assert_eq!(credits_from(&leading_null), Some(1250));
+        assert_eq!(credits_from(&nested), Some(4500));
+        assert_eq!(credits_from(&with_ts), Some(800));
     }
 
     #[test]
