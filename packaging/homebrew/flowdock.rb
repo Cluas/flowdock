@@ -1,6 +1,6 @@
 cask "flowdock" do
   version "0.3.1"
-  sha256 "65c9863522890f4ed6a6c44ce0f68d548ed488de9c2095c3cef8a5a4b76b5f27"
+  sha256 "0dc6ce5b1cf2e0bfe0880213d1f9609b08f5d1782d5a5c46b7b24c0853573c17"
 
   url "https://github.com/Cluas/flowdock/releases/download/v#{version}/FlowDock-#{version}-arm64.dmg"
   name "FlowDock"
