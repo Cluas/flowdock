@@ -2239,20 +2239,26 @@ impl FlowDriver {
         let model_btn = st
             .model
             .ok_or_else(|| FlowError::ui_changed("model dropdown missing"))?;
-        if !model_btn.text.contains(model_menu) {
+        if !model_btn_matches_menu(&model_btn.text, model_menu) {
             self.click_ctl(&model_btn, 500).await?;
             let items: Vec<MenuItemState> = self.probe(&Query::Menu).await?;
-            let item = items
-                .iter()
-                .find(|i| i.label == model_menu)
-                .or_else(|| items.iter().find(|i| i.label.starts_with(model_menu)))
-                .ok_or_else(|| {
-                    FlowError::new(
-                        format!("Model '{model_menu}' not available on this Flow account"),
-                        FailureKind::Content,
-                        "model_missing",
-                    )
-                })?;
+            let item = pick_model_menu_item(&items, model_menu).ok_or_else(|| {
+                let avail: Vec<&str> = items
+                    .iter()
+                    .map(|i| i.label.trim())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                let suffix = if avail.is_empty() {
+                    String::new()
+                } else {
+                    format!(" (available: {})", avail.join(", "))
+                };
+                FlowError::new(
+                    format!("Model '{model_menu}' not available on this Flow account{suffix}"),
+                    FailureKind::Content,
+                    "model_missing",
+                )
+            })?;
             self.click_ctl(&item.ctl, 600).await?;
         }
 
@@ -3004,10 +3010,11 @@ impl FlowDriver {
             if let Some(reason) = saw_new_failed_tile
                 && collected.is_empty()
             {
+                let (kind, code) = classify_tile_failure(&reason);
                 return Err(FlowError::new(
                     format!("Google Flow generation failed: {reason}"),
-                    FailureKind::Transient,
-                    "flow_tile_failed",
+                    kind,
+                    code,
                 ));
             }
 
@@ -4069,9 +4076,152 @@ pub async fn probe_account_credits(
     result
 }
 
+fn normalize_model_label(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            '-' | '–' | '—' | '_' | '·' => ' ',
+            _ => c.to_ascii_lowercase(),
+        })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn model_btn_matches_menu(btn_text: &str, model_menu: &str) -> bool {
+    let target = normalize_model_label(model_menu);
+    if target.is_empty() {
+        return false;
+    }
+    let btn = normalize_model_label(btn_text);
+    btn == target
+        || btn
+            .find(&target)
+            .is_some_and(|idx| {
+                let after = &btn[idx + target.len()..];
+                after.is_empty() || after.starts_with(' ')
+            })
+}
+
+fn pick_model_menu_item<'a>(
+    items: &'a [MenuItemState],
+    model_menu: &str,
+) -> Option<&'a MenuItemState> {
+    if let Some(hit) = items.iter().find(|i| i.label == model_menu) {
+        return Some(hit);
+    }
+    let target = normalize_model_label(model_menu);
+    if target.is_empty() {
+        return None;
+    }
+    if let Some(hit) = items
+        .iter()
+        .find(|i| normalize_model_label(&i.label) == target)
+    {
+        return Some(hit);
+    }
+    if let Some(hit) = items.iter().find(|i| {
+        i.label
+            .lines()
+            .next()
+            .is_some_and(|line| normalize_model_label(line) == target)
+    }) {
+        return Some(hit);
+    }
+    let prefix = format!("{target} ");
+    items
+        .iter()
+        .find(|i| normalize_model_label(&i.label).starts_with(&prefix))
+}
+
+fn classify_tile_failure(reason: &str) -> (FailureKind, &'static str) {
+    let low = reason.to_lowercase();
+    if low.contains("policy")
+        || low.contains("violat")
+        || low.contains("unsafe")
+        || low.contains("blocked")
+        || low.contains("prohibit")
+        || low.contains("guidelines")
+    {
+        return (FailureKind::Content, "content_policy");
+    }
+    if low.contains("quota")
+        || low.contains("rate limit")
+        || low.contains("out of credit")
+        || low.contains("insufficient credit")
+        || low.contains("not enough credit")
+    {
+        return (FailureKind::Quota, "quota");
+    }
+    (FailureKind::Generation, "flow_tile_failed")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tile_failure_classifies_without_tripping_profile_hold() {
+        let (kind, code) = classify_tile_failure(
+            "warning Failed Audio generation failed. Please try a different prompt or send feedback. You can update your settings to return silent videos. You will be refund",
+        );
+        assert_eq!(kind, FailureKind::Generation);
+        assert_eq!(code, "flow_tile_failed");
+
+        // Ensure FailureKind::Generation fails the job cleanly without holding the profile
+        let now = 1_700_000_000_000;
+        let d = decide_failure(kind, true, false, 0, &[now - 1000, now - 2000], now);
+        assert_eq!(d.job, JobFailureAction::Fail);
+        assert_eq!(d.hold, None);
+
+        assert_eq!(
+            classify_tile_failure("Blocked due to safety policy violation"),
+            (FailureKind::Content, "content_policy")
+        );
+        assert_eq!(
+            classify_tile_failure("Insufficient credits for this generation"),
+            (FailureKind::Quota, "quota")
+        );
+    }
+
+    #[test]
+    fn model_menu_matching_tolerates_hyphen_and_subtitle_variations() {
+        let ctl = |label: &str| MenuItemState {
+            label: label.into(),
+            ctl: Ctl {
+                x: 0.0,
+                y: 0.0,
+                w: 100.0,
+                h: 30.0,
+                in_view: true,
+                text: label.into(),
+                icons: vec![],
+                disabled: false,
+                checked: false,
+            },
+        };
+        let items = vec![
+            ctl("Veo 3.1 Lite\n10 credits"),
+            ctl("Veo 3.1 Fast\n20 credits"),
+            ctl("Veo 3.1 – Quality (Beta)"),
+        ];
+        assert_eq!(
+            pick_model_menu_item(&items, "Veo 3.1 - Fast").unwrap().label,
+            "Veo 3.1 Fast\n20 credits"
+        );
+        assert_eq!(
+            pick_model_menu_item(&items, "Veo 3.1 - Lite").unwrap().label,
+            "Veo 3.1 Lite\n10 credits"
+        );
+        assert_eq!(
+            pick_model_menu_item(&items, "Veo 3.1 - Quality").unwrap().label,
+            "Veo 3.1 – Quality (Beta)"
+        );
+        assert!(pick_model_menu_item(&items, "Omni 1.2 Flash").is_none());
+
+        assert!(model_btn_matches_menu("Veo 3.1 Fast · 16:9", "Veo 3.1 - Fast"));
+        assert!(!model_btn_matches_menu("Veo 3.1 Lite · 16:9", "Veo 3.1 - Fast"));
+    }
 
     #[test]
     fn parses_credits_from_multilingual_dom_snippets() {
